@@ -13,7 +13,7 @@ Herramienta web colaborativa en tiempo real creada específicamente para usarse 
 - **Documentos adjuntos**: importa `.pdf`, `.txt` o `.md`, elige exactamente qué páginas insertar y navega entre páginas en vivo.
 - **Imán inteligente (`M`, activo por defecto) y Líneas Guías (`G`)**: alineación magnética suave estilo Canva con guías dinámicas al borde/centro del área o de otros objetos.
 - **Biblioteca compartida con carpetas**: crea carpetas de colores, arrastra archivos entre carpetas, renombra y etiqueta recursos para todo el equipo del tablero.
-- **Animaciones, Presets y controles 100% custom**: animaciones de entrada, bucle continuo y salida en OBS, presets listos + propios, selector de color avanzado y sliders/selectores custom.
+- **Animaciones, Presets y controles 100% custom**: animaciones de entrada, movimiento, luz y salida en OBS para elementos y grupos, cada una con sus ajustes, brillo de un color o con los colores del elemento, combinaciones y presets listos + propios, selector de color avanzado y sliders/selectores custom.
 - **Control en vivo de colaboradores**: el creador ve quién está conectado/desconectado, cambia permisos en tiempo real, pausa inmediatamente a un colaborador (suelta lo que esté haciendo y pasa a solo lectura), oculta/borra sus elementos o lo expulsa con opción de limpiar sus objetos.
 
 ---
