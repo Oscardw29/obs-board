@@ -198,3 +198,35 @@ test("al cerrar reenvía lo que está en vuelo y lo pendiente", async () => {
   );
   await queue.whenIdle(1000);
 });
+
+test("hasPendingField distingue los campos que aún no se han guardado", async (t) => {
+  let answer = () => {};
+  t.mock.method(
+    globalThis,
+    "fetch",
+    () =>
+      new Promise<Response>((resolve) => {
+        answer = () => resolve(Response.json({ ok: true }));
+      })
+  );
+  const queue = new BoardSyncQueue({ boardId: "b" });
+  queue.enqueue({
+    kind: "batchPatch",
+    payload: {
+      action: "batchPatch",
+      senderId: "yo",
+      patches: [{ elementId: "a", patch: { strokeColor: "red" } }],
+    },
+  });
+  await new Promise((r) => setTimeout(r, 0));
+
+  const conflict = (elementId: string, patch: object) =>
+    queue.hasPendingField([{ elementId, patch }]);
+  assert.equal(conflict("a", { strokeColor: "blue", x: 1 }), true);
+  assert.equal(conflict("a", { x: 1 }), false);
+  assert.equal(conflict("b", { strokeColor: "blue" }), false);
+
+  answer();
+  await queue.whenIdle(1000);
+  assert.equal(conflict("a", { strokeColor: "blue" }), false);
+});

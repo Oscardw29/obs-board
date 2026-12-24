@@ -88,6 +88,21 @@ export class BoardSyncQueue {
     return this.inFlight !== null || this.queue.length > 0;
   }
 
+  /** Whether any of these fields has a change of ours the server hasn't confirmed yet. */
+  hasPendingField(patches: ElementPatchEntry[]): boolean {
+    return [this.inFlight, ...this.queue].some(
+      (action) =>
+        action?.kind === "batchPatch" &&
+        (action.payload.patches as ElementPatchEntry[]).some((mine) =>
+          patches.some(
+            (theirs) =>
+              theirs.elementId === mine.elementId &&
+              Object.keys(theirs.patch).some((field) => field in mine.patch)
+          )
+        )
+    );
+  }
+
   /** Resolves true once everything is saved, or false if that takes longer than `timeoutMs`. */
   whenIdle(timeoutMs: number): Promise<boolean> {
     if (!this.hasPendingWork()) return Promise.resolve(true);

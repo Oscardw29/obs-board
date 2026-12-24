@@ -812,6 +812,19 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
       return true;
     };
 
+    // Two people set the same field at once: only the server knows which one stayed
+    let reloadPending = false;
+    const reloadIfConflicting = (patches: ElementPatchEntry[]) => {
+      const queue = syncQueueRef.current;
+      if (reloadPending || !queue?.hasPendingField(patches)) return;
+      reloadPending = true;
+      void queue.whenIdle(10_000).then(() => {
+        reloadPending = false;
+        lastHashRef.current = "";
+        void resyncBoardSnapshot(false);
+      });
+    };
+
     const conn = connectBoardRealtime({
       boardId: initialBoard.id,
       clientId,
@@ -861,6 +874,7 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
             });
             break;
           case "element:patch":
+            reloadIfConflicting([event]);
             applyElements((prev) =>
               prev.map((e) =>
                 e.id === event.elementId ? applyPatch(e, event.patch) : e
@@ -868,6 +882,7 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
             );
             break;
           case "elements:batchPatch": {
+            reloadIfConflicting(event.patches);
             const pMap = new Map(
               event.patches.map((p) => [p.elementId, p.patch])
             );
