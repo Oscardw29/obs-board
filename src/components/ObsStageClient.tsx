@@ -129,10 +129,6 @@ export const ObsStageClient: React.FC<ObsStageClientProps> = ({
       },
       onEvent: (event: RealtimeEvent) => {
         switch (event.type) {
-          case "elements:replace":
-            setElements(event.elements);
-            setLiveDrafts({});
-            break;
           case "element:upsert":
             markFinalized(event.element.id);
             setElements((prev) => {

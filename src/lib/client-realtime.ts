@@ -7,6 +7,8 @@ export interface RealtimeConnection {
   sendEphemeral: (event: RealtimeEvent) => void;
   sendPersistedBroadcast: (event: RealtimeEvent) => void;
   updatePresence: (patch: Partial<OnlineMember>) => void;
+  /** Resolves when live messages already sent can no longer arrive after a saved change. */
+  settled: () => Promise<void>;
   close: () => void;
 }
 
@@ -107,6 +109,8 @@ export function connectBoardRealtime(options: {
           void channel.track(currentPresence);
         }
       },
+      // One websocket carries everything, already in order
+      settled: () => Promise.resolve(),
       close: () => {
         void supabase.removeChannel(channel);
       },
@@ -147,20 +151,28 @@ export function connectBoardRealtime(options: {
     }
   };
 
+  const inFlight = new Set<Promise<unknown>>();
+
   return {
     sendEphemeral: (event: RealtimeEvent) => {
       if (obsToken) return;
-      void fetch(`/api/boards/${encodeURIComponent(boardId)}/stream`, {
+      const request = fetch(`/api/boards/${encodeURIComponent(boardId)}/stream`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(event),
-      }).catch(() => {});
+      })
+        .catch(() => {})
+        .finally(() => inFlight.delete(request));
+      inFlight.add(request);
     },
     sendPersistedBroadcast: () => {
       // In local mode, API routes already broadcast via realtimeHub
     },
     updatePresence: () => {
       // Handled server-side in local SSE hub
+    },
+    settled: async () => {
+      await Promise.all(inFlight);
     },
     close: () => {
       es.close();

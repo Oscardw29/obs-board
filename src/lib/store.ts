@@ -742,7 +742,8 @@ export async function duplicateBoard(
   }));
 
   if (clonedElements.length > 0) {
-    await replaceElements(created.id, user, clonedElements);
+    const copied = await upsertManyElements(created.id, user, clonedElements);
+    if (!copied.ok) throw new Error(copied.error);
   }
 
   return getBoardForUser(created.id, user);
@@ -1245,77 +1246,6 @@ async function writePatches(
     const board = db.boards.find((b) => b.id === boardId);
     if (board) board.updatedAt = new Date(nowMs).toISOString();
     return { ok: true, elements: updated };
-  });
-}
-
-export async function replaceElements(
-  boardId: string,
-  user: User,
-  elements: BoardElement[]
-): Promise<{ ok: true } | StoreFailure> {
-  const denied = await checkCanEdit(boardId, user);
-  if (denied) return denied;
-
-  const nowIso = new Date().toISOString();
-  const normalized = elements.map((el) => ({
-    ...el,
-    boardId,
-    createdByUserId: el.createdByUserId || user.id,
-    createdByEmail: el.createdByEmail || user.email,
-    createdByName: el.createdByName || user.name,
-    updatedAt: el.updatedAt || Date.now(),
-  }));
-
-  if (isSupabaseConfigured()) {
-    const supabase = await getCloudDbClient();
-    if (!supabase) return SUPABASE_UNAVAILABLE;
-
-    // Upsert new/kept elements first so there is never an empty-board race window
-    if (normalized.length > 0) {
-      const { error: upErr } = await supabase.from("board_elements").upsert(
-        normalized.map((el) => ({
-          id: el.id,
-          board_id: boardId,
-          z_index: el.zIndex,
-          visible: el.visible,
-          data: el,
-          updated_at: nowIso,
-        }))
-      );
-      if (upErr) return dbFailure(upErr);
-    }
-
-    const keepIds = new Set(normalized.map((el) => el.id));
-    const { data: existingRows } = await supabase
-      .from("board_elements")
-      .select("id")
-      .eq("board_id", boardId);
-    const staleIds = (existingRows ?? [])
-      .map((r) => r.id as string)
-      .filter((id) => !keepIds.has(id));
-
-    if (staleIds.length > 0) {
-      const { error: delErr } = await supabase
-        .from("board_elements")
-        .delete()
-        .eq("board_id", boardId)
-        .in("id", staleIds);
-      if (delErr) return dbFailure(delErr);
-    }
-
-    await supabase
-      .from("boards")
-      .update({ updated_at: nowIso })
-      .eq("id", boardId);
-    return { ok: true };
-  }
-
-  return mutateLocalDb((db) => {
-    db.elements = db.elements.filter((e) => e.boardId !== boardId);
-    db.elements.push(...normalized);
-    const board = db.boards.find((b) => b.id === boardId);
-    if (board) board.updatedAt = nowIso;
-    return { ok: true };
   });
 }
 

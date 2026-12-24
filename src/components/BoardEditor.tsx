@@ -51,6 +51,8 @@ import {
   type BoardMember,
   type BoardRole,
   type CollaboratorCursor,
+  type ElementPatch,
+  type ElementPatchEntry,
   type DocumentPage,
   type MediaAsset,
   type MediaFolder,
@@ -64,6 +66,7 @@ import { type AudioControlUpdate } from "./AudioElementNode";
 import { BrandLogo } from "./BrandLogo";
 import { CollaboratorsBar } from "./CollaboratorsBar";
 import { DocumentAttachModal } from "./DocumentAttachModal";
+import { useBoardElements } from "./useBoardElements";
 import {
   EditorToolbar,
   type BoardGuidesConfig,
@@ -116,6 +119,7 @@ type InteractionState =
       startStageY: number;
       clickedElementId?: string;
       items: Array<{ id: string; origX: number; origY: number }>;
+      before: ElementPatchEntry[];
       moved: boolean;
     }
   | {
@@ -136,6 +140,7 @@ type InteractionState =
         y2?: number;
       };
       keepAspect: boolean;
+      before: ElementPatchEntry[];
     }
   | {
       kind: "rotate";
@@ -145,6 +150,7 @@ type InteractionState =
       centerY: number;
       startAngle: number;
       origRotation: number;
+      before: ElementPatchEntry[];
     }
   | {
       kind: "draw-freehand";
@@ -166,6 +172,22 @@ type InteractionState =
       trail: Array<{ x: number; y: number }>;
       hitIds: Set<string>;
     };
+
+/** Values of `fields` when a gesture starts, to save, undo or cancel it later. */
+function captureFields(
+  elements: BoardElement[],
+  ids: string[],
+  fields: Array<keyof BoardElement>
+): ElementPatchEntry[] {
+  return elements
+    .filter((el) => ids.includes(el.id))
+    .map((el) => ({
+      elementId: el.id,
+      patch: toWirePatch(
+        Object.fromEntries(fields.map((field) => [field, el[field]]))
+      ),
+    }));
+}
 
 const TUTORIAL_SEEN_KEY = "oboards_tutorial_v1_seen";
 
@@ -191,7 +213,25 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
   const [members, setMembers] = useState(initialBoard.members);
   const [onlineMembers, setOnlineMembers] = useState<OnlineMember[]>([]);
 
-  const [elements, setElements] = useState<BoardElement[]>(initialBoard.elements);
+  const {
+    elements,
+    elementsRef,
+    applyElements,
+    commit,
+    commitFields,
+    revertFields,
+    undo,
+    redo,
+    canUndo,
+    canRedo,
+  } = useBoardElements({
+    initial: initialBoard.elements,
+    send: (ops, opts) => {
+      persistDelete(ops.deletedIds);
+      persistUpsertMany(ops.created);
+      persistBatchPatch(ops.patches, opts);
+    },
+  });
   const [assets, setAssets] = useState<MediaAsset[]>(initialAssets);
   const [folders, setFolders] = useState<MediaFolder[]>(initialFolders);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -273,8 +313,6 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
     Record<string, CollaboratorCursor>
   >({});
 
-  const [undoStack, setUndoStack] = useState<BoardElement[][]>([]);
-  const [redoStack, setRedoStack] = useState<BoardElement[][]>([]);
 
   // Smooth Camera / Zoom State
   const viewportRef = useRef<HTMLDivElement | null>(null);
@@ -287,8 +325,6 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
   const interactionRef = useRef<InteractionState>({ kind: "none" });
   const realtimeRef = useRef<RealtimeConnection | null>(null);
   const syncQueueRef = useRef<BoardSyncQueue | null>(null);
-  const elementsRef = useRef<BoardElement[]>(elements);
-  elementsRef.current = elements;
   const selectedIdsRef = useRef<string[]>(selectedIds);
   selectedIdsRef.current = selectedIds;
   const editingTextIdRef = useRef<string | null>(editingTextId);
@@ -491,12 +527,6 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
     return () => el.removeEventListener("wheel", onWheel);
   }, [zoomAtPoint]);
 
-  const pushUndoSnapshot = useCallback((snapshot?: BoardElement[]) => {
-    const snap = snapshot ?? elementsRef.current;
-    setUndoStack((prev) => [...prev.slice(-39), snap]);
-    setRedoStack([]);
-  }, []);
-
   // Refresh shared library on library:updated realtime event
   const refreshSharedLibrary = useCallback(async () => {
     try {
@@ -562,7 +592,7 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
               editingTextIdRef.current === null &&
               !syncQueueRef.current?.hasPendingWork()))
         ) {
-          setElements(data.board.elements);
+          applyElements(data.board.elements);
           setMembers(data.board.members);
           setMyRole(data.board.myRole);
           setMyPaused(Boolean(data.board.myPaused));
@@ -585,6 +615,7 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
       boardId: initialBoard.id,
       onError: setSaveError,
       onRejected: () => void resyncBoardSnapshot(true),
+      beforeSend: async () => realtimeRef.current?.settled(),
     });
     syncQueueRef.current = q;
     return () => {
@@ -593,7 +624,18 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
     };
   }, [initialBoard.id, resyncBoardSnapshot]);
 
-  // Cancel any active interaction cleanly (called on blur, pointercancel, or when paused!)
+  const broadcastLivePatches = useCallback(
+    (patches: ElementPatchEntry[]) => {
+      realtimeRef.current?.sendEphemeral({
+        type: "elements:batchPatch",
+        senderId: clientId,
+        patches,
+      });
+    },
+    [clientId]
+  );
+
+  // Cancel any active interaction, putting dragged elements back (Escape, or when paused!)
   const cancelActiveInteraction = useCallback(() => {
     const inter = interactionRef.current;
     if (inter.kind === "none") return;
@@ -609,34 +651,20 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
       });
     }
 
+    if ("before" in inter && (inter.kind !== "move" || inter.moved)) {
+      revertFields(inter.before);
+      broadcastLivePatches(inter.before);
+    }
+
     interactionRef.current = { kind: "none" };
     draftElementRef.current = null;
     setDraftElement(null);
     setMarqueeBox(null);
     setActiveSnapGuides([]);
     setEraserPreviewIds(new Set());
-  }, [clientId]);
+  }, [broadcastLivePatches, clientId, revertFields]);
 
   // Persistence helpers via serialized BoardSyncQueue
-  const persistUpsert = useCallback(
-    (element: BoardElement) => {
-      realtimeRef.current?.sendPersistedBroadcast({
-        type: "element:upsert",
-        senderId: clientId,
-        element,
-      });
-      syncQueueRef.current?.enqueue({
-        kind: "upsertMany",
-        payload: {
-          action: "upsertMany",
-          senderId: clientId,
-          elements: [element],
-        },
-      });
-    },
-    [clientId]
-  );
-
   const persistUpsertMany = useCallback(
     (els: BoardElement[]) => {
       if (els.length === 0) return;
@@ -654,15 +682,8 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
   );
 
   const persistBatchPatch = useCallback(
-    (
-      entries: Array<{ elementId: string; patch: Partial<BoardElement> }>,
-      opts?: { delayMs?: number }
-    ) => {
-      if (entries.length === 0) return;
-      const patches = entries.map(({ elementId, patch }) => ({
-        elementId,
-        patch: toWirePatch(patch),
-      }));
+    (patches: ElementPatchEntry[], opts?: { delayMs?: number }) => {
+      if (patches.length === 0) return;
       realtimeRef.current?.sendPersistedBroadcast({
         type: "elements:batchPatch",
         senderId: clientId,
@@ -679,15 +700,6 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
     [clientId]
   );
 
-  const persistPatch = useCallback(
-    (
-      elementId: string,
-      patch: Partial<BoardElement>,
-      opts?: { delayMs?: number }
-    ) => persistBatchPatch([{ elementId, patch }], opts),
-    [persistBatchPatch]
-  );
-
   const persistDelete = useCallback(
     (elementIds: string[]) => {
       if (elementIds.length === 0) return;
@@ -699,25 +711,6 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
       syncQueueRef.current?.enqueue({
         kind: "delete",
         payload: { action: "delete", senderId: clientId, elementIds },
-      });
-    },
-    [clientId]
-  );
-
-  const persistReplace = useCallback(
-    (nextElements: BoardElement[]) => {
-      realtimeRef.current?.sendPersistedBroadcast({
-        type: "elements:replace",
-        senderId: clientId,
-        elements: nextElements,
-      });
-      syncQueueRef.current?.enqueue({
-        kind: "replace",
-        payload: {
-          action: "replace",
-          senderId: clientId,
-          elements: nextElements,
-        },
       });
     },
     [clientId]
@@ -802,13 +795,9 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
       onPresenceChange: setOnlineMembers,
       onEvent: (event: RealtimeEvent) => {
         switch (event.type) {
-          case "elements:replace":
-            setElements(event.elements);
-            setRemoteDrafts({});
-            break;
           case "element:upsert":
             markFinalized(event.element.id);
-            setElements((prev) => {
+            applyElements((prev) => {
               const exists = prev.some((e) => e.id === event.element.id);
               if (exists) {
                 return prev.map((e) =>
@@ -826,14 +815,14 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
             break;
           case "elements:upsertMany":
             for (const el of event.elements) markFinalized(el.id);
-            setElements((prev) => {
+            applyElements((prev) => {
               const map = new Map(prev.map((e) => [e.id, e]));
               for (const el of event.elements) map.set(el.id, el);
               return Array.from(map.values());
             });
             break;
           case "element:patch":
-            setElements((prev) =>
+            applyElements((prev) =>
               prev.map((e) =>
                 e.id === event.elementId ? applyPatch(e, event.patch) : e
               )
@@ -843,7 +832,7 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
             const pMap = new Map(
               event.patches.map((p) => [p.elementId, p.patch])
             );
-            setElements((prev) =>
+            applyElements((prev) =>
               prev.map((e) => {
                 const p = pMap.get(e.id);
                 return p ? applyPatch(e, p) : e;
@@ -854,7 +843,7 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
           case "element:delete": {
             const set = new Set(event.elementIds);
             for (const id of event.elementIds) markFinalized(id);
-            setElements((prev) => prev.filter((e) => !set.has(e.id)));
+            applyElements((prev) => prev.filter((e) => !set.has(e.id)));
             setSelectedIds((curr) => curr.filter((id) => !set.has(id)));
             setRemoteDrafts((prev) => {
               const copy = { ...prev };
@@ -896,7 +885,7 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
             });
             break;
           case "video:trigger":
-            setElements((prev) =>
+            applyElements((prev) =>
               prev.map((e) =>
                 e.id === event.elementId
                   ? {
@@ -920,7 +909,7 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
             );
             break;
           case "audio:control":
-            setElements((prev) =>
+            applyElements((prev) =>
               prev.map((e) =>
                 e.id === event.elementId
                   ? {
@@ -988,7 +977,7 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
           case "member:kicked": {
             if (event.deletedElementIds?.length) {
               const delSet = new Set(event.deletedElementIds);
-              setElements((prev) => prev.filter((e) => !delSet.has(e.id)));
+              applyElements((prev) => prev.filter((e) => !delSet.has(e.id)));
               setSelectedIds((prev) => prev.filter((id) => !delSet.has(id)));
             }
             setMembers((prev) => prev.filter((m) => m.id !== event.memberId));
@@ -1068,14 +1057,24 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
 
   // Global window blur & visibility safeguard (prevents sticky spacebar or stuck drags)
   useEffect(() => {
+    // Leaving the window ends a drag where it is; only erasing is abandoned
+    const endInteraction = () => {
+      const inter = interactionRef.current;
+      if (inter.kind === "none") return;
+      if (inter.kind === "erase" || (inter.kind === "move" && !inter.moved)) {
+        cancelActiveInteraction();
+      } else {
+        finishInteractionRef.current(inter.pointerId);
+      }
+    };
     const onBlur = () => {
       setSpacePressed(false);
-      cancelActiveInteraction();
+      endInteraction();
     };
     const onVisChange = () => {
       if (document.visibilityState !== "visible") {
         setSpacePressed(false);
-        cancelActiveInteraction();
+        endInteraction();
       }
     };
     window.addEventListener("blur", onBlur);
@@ -1102,50 +1101,47 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
   }, []);
 
   // Element Mutations
-  const handlePatchElement = useCallback(
-    (id: string, patch: Partial<BoardElement>, immediate = true) => {
-      if (!canEdit) return;
-      setElements((prev) =>
-        prev.map((e) =>
-          e.id === id ? { ...e, ...patch, updatedAt: Date.now() } : e
-        )
+  const handleBatchPatch = useCallback(
+    (
+      patches: Array<{ elementId: string; patch: Partial<BoardElement> }>,
+      opts?: { delayMs?: number }
+    ) => {
+      if (!canEdit || patches.length === 0) return;
+      const map = new Map(
+        patches.map((p) => [p.elementId, toWirePatch(p.patch)])
       );
-
-      persistPatch(id, patch, immediate ? undefined : { delayMs: 140 });
+      commit(
+        (prev) =>
+          prev.map((el) => {
+            const patch = map.get(el.id);
+            return patch ? applyPatch(el, patch) : el;
+          }),
+        { coalesce: true, ...opts }
+      );
     },
-    [canEdit, persistPatch]
+    [canEdit, commit]
   );
 
-  const handleBatchPatch = useCallback(
-    (patches: Array<{ elementId: string; patch: Partial<BoardElement> }>) => {
-      if (!canEdit || patches.length === 0) return;
-      pushUndoSnapshot();
-      const map = new Map(patches.map((p) => [p.elementId, p.patch]));
-      const now = Date.now();
-      setElements((prev) =>
-        prev.map((el) => {
-          const p = map.get(el.id);
-          return p ? { ...el, ...p, updatedAt: now } : el;
-        })
-      );
-      persistBatchPatch(patches);
-    },
-    [canEdit, persistBatchPatch, pushUndoSnapshot]
+  const handlePatchElement = useCallback(
+    (
+      elementId: string,
+      patch: Partial<BoardElement>,
+      opts?: { delayMs?: number }
+    ) => handleBatchPatch([{ elementId, patch }], opts),
+    [handleBatchPatch]
   );
 
   const handleDeleteElements = useCallback(
     (ids: string[]) => {
       if (!canEdit || ids.length === 0) return;
-      pushUndoSnapshot();
       const delSet = new Set(ids);
-      setElements((prev) => prev.filter((e) => !delSet.has(e.id)));
+      commit((prev) => prev.filter((e) => !delSet.has(e.id)));
       setSelectedIds((prev) => prev.filter((id) => !delSet.has(id)));
       if (editingTextId && delSet.has(editingTextId)) {
         setEditingTextId(null);
       }
-      persistDelete(ids);
     },
-    [canEdit, editingTextId, persistDelete, pushUndoSnapshot]
+    [commit, canEdit, editingTextId]
   );
 
   const handleDuplicateElement = useCallback(
@@ -1153,7 +1149,6 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
       if (!canEdit) return;
       const orig = elementsRef.current.find((e) => e.id === id);
       if (!orig) return;
-      pushUndoSnapshot();
       const copy: BoardElement = {
         ...orig,
         id: `el_${nanoid(12)}`,
@@ -1166,11 +1161,10 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
         createdByName: user.name,
         updatedAt: Date.now(),
       };
-      setElements((prev) => [...prev, copy]);
+      commit((prev) => [...prev, copy]);
       setSelectedIds([copy.id]);
-      persistUpsert(copy);
     },
-    [canEdit, persistUpsert, pushUndoSnapshot, user.email, user.id, user.name]
+    [commit, canEdit, user.email, user.id, user.name]
   );
 
   const handleMoveLayer = useCallback(
@@ -1182,7 +1176,6 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
       const targetIdx = direction === "up" ? idx + 1 : idx - 1;
       if (targetIdx < 0 || targetIdx >= sorted.length) return;
 
-      pushUndoSnapshot();
       const swapped = [...sorted];
       const temp = swapped[idx];
       swapped[idx] = swapped[targetIdx];
@@ -1193,10 +1186,9 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
         zIndex: i + 1,
         updatedAt: Date.now(),
       }));
-      setElements(reindexed);
-      persistReplace(reindexed);
+      commit(reindexed);
     },
-    [canEdit, persistReplace, pushUndoSnapshot]
+    [commit, canEdit]
   );
 
   const handleReorderLayer = useCallback(
@@ -1209,7 +1201,6 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
       const toIdx = sortedDesc.findIndex((e) => e.id === targetId);
       if (fromIdx < 0 || toIdx < 0) return;
 
-      pushUndoSnapshot();
       const [moved] = sortedDesc.splice(fromIdx, 1);
       sortedDesc.splice(toIdx, 0, moved);
       const total = sortedDesc.length;
@@ -1220,10 +1211,9 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
           updatedAt: Date.now(),
         }))
         .sort((a, b) => a.zIndex - b.zIndex);
-      setElements(reindexed);
-      persistReplace(reindexed);
+      commit(reindexed);
     },
-    [canEdit, persistReplace, pushUndoSnapshot]
+    [commit, canEdit]
   );
 
   const handleTriggerVideo = useCallback(
@@ -1244,7 +1234,7 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
         : el.triggerId || `trg_${nanoid(8)}`;
       const now = Date.now();
 
-      setElements((prev) =>
+      applyElements((prev) =>
         prev.map((item) =>
           item.id === elementId
             ? {
@@ -1314,7 +1304,7 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
       const nextMuted = update.muted !== undefined ? update.muted : el.muted;
       const nextVolume = update.volume !== undefined ? update.volume : el.volume;
 
-      setElements((prev) =>
+      applyElements((prev) =>
         prev.map((item) =>
           item.id === elementId
             ? {
@@ -1376,16 +1366,16 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
 
   const handleAudioWaveformDecoded = useCallback(
     (elementId: string, peaks: number[], durationSec?: number) => {
-      const patch: Partial<BoardElement> = { waveformPeaks: peaks };
+      const patch: ElementPatch = { waveformPeaks: peaks };
       if (durationSec && durationSec > 0) patch.durationSec = durationSec;
-      setElements((prev) =>
-        prev.map((e) => (e.id === elementId ? { ...e, ...patch } : e))
+      applyElements((prev) =>
+        prev.map((e) => (e.id === elementId ? applyPatch(e, patch) : e))
       );
       if (canEdit) {
-        persistPatch(elementId, patch);
+        persistBatchPatch([{ elementId, patch }]);
       }
     },
-    [canEdit, persistPatch]
+    [persistBatchPatch, canEdit]
   );
 
   const handleUpdateBoardBackground = useCallback(
@@ -1470,7 +1460,6 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
       if (!canEdit) return;
       if (asset.kind === "font") return;
 
-      pushUndoSnapshot();
       const now = Date.now();
 
       if (asset.kind === "audio") {
@@ -1514,10 +1503,9 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
           createdByName: user.name,
           updatedAt: now,
         };
-        setElements((prev) => [...prev, audioEl]);
+        commit((prev) => [...prev, audioEl]);
         setSelectedIds([audioEl.id]);
         setTool("select");
-        persistUpsert(audioEl);
         return;
       }
 
@@ -1557,10 +1545,9 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
           createdByName: user.name,
           updatedAt: now,
         };
-        setElements((prev) => [...prev, docEl]);
+        commit((prev) => [...prev, docEl]);
         setSelectedIds([docEl.id]);
         setTool("select");
-        persistUpsert(docEl);
         return;
       }
 
@@ -1621,16 +1608,14 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
         updatedAt: now,
       };
 
-      setElements((prev) => [...prev, newEl]);
+      commit((prev) => [...prev, newEl]);
       setSelectedIds([newEl.id]);
       setTool("select");
-      persistUpsert(newEl);
     },
     [
+      commit,
       canEdit,
       initialBoard.id,
-      persistUpsert,
-      pushUndoSnapshot,
       user.email,
       user.id,
       user.name,
@@ -1653,7 +1638,6 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
         broadcastLibraryUpdated();
       }
 
-      pushUndoSnapshot();
       const now = Date.now();
       let nextZ = getNextZIndex(elementsRef.current);
 
@@ -1686,10 +1670,9 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
           createdByName: user.name,
           updatedAt: now,
         };
-        setElements((prev) => [...prev, el]);
+        commit((prev) => [...prev, el]);
         setSelectedIds([el.id]);
         setTool("select");
-        persistUpsert(el);
         return;
       }
 
@@ -1730,17 +1713,14 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
         currentEls.push(el);
       });
 
-      setElements((prev) => [...prev, ...created]);
+      commit((prev) => [...prev, ...created]);
       setSelectedIds(created.map((c) => c.id));
       setTool("select");
-      persistUpsertMany(created);
     },
     [
+      commit,
       canEdit,
       initialBoard.id,
-      persistUpsert,
-      persistUpsertMany,
-      pushUndoSnapshot,
       user.email,
       user.id,
       user.name,
@@ -1780,27 +1760,23 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
 
   const handleHideAllVideos = useCallback(() => {
     if (!canEdit) return;
-    pushUndoSnapshot();
     const next = elementsRef.current.map((e) =>
       e.type === "video"
         ? { ...e, visible: false, playing: false, updatedAt: Date.now() }
         : e
     );
-    setElements(next);
-    persistReplace(next);
-  }, [canEdit, persistReplace, pushUndoSnapshot]);
+    commit(next);
+  }, [commit, canEdit]);
 
   const handleShowAllLayers = useCallback(() => {
     if (!canEdit) return;
-    pushUndoSnapshot();
     const next = elementsRef.current.map((e) => ({
       ...e,
       visible: true,
       updatedAt: Date.now(),
     }));
-    setElements(next);
-    persistReplace(next);
-  }, [canEdit, persistReplace, pushUndoSnapshot]);
+    commit(next);
+  }, [commit, canEdit]);
 
   const handleAuthorVisibility = useCallback(
     (target: { userId?: string; email?: string }, visible: boolean) => {
@@ -1808,7 +1784,7 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
       const now = Date.now();
       const patches: Array<{ elementId: string; patch: Partial<BoardElement> }> =
         [];
-      setElements((prev) =>
+      applyElements((prev) =>
         prev.map((el) => {
           const match =
             (target.userId && el.createdByUserId === target.userId) ||
@@ -1843,9 +1819,8 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
   const handleAuthorDelete = useCallback(
     (target: { userId?: string; email?: string }) => {
       if (myRole !== "owner") return;
-      pushUndoSnapshot();
       const deletedIds: string[] = [];
-      setElements((prev) =>
+      commit((prev) =>
         prev.filter((el) => {
           const match =
             (target.userId && el.createdByUserId === target.userId) ||
@@ -1858,11 +1833,6 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
       if (deletedIds.length > 0) {
         const delSet = new Set(deletedIds);
         setSelectedIds((prev) => prev.filter((id) => !delSet.has(id)));
-        realtimeRef.current?.sendPersistedBroadcast({
-          type: "element:delete",
-          senderId: clientId,
-          elementIds: deletedIds,
-        });
       }
       syncQueueRef.current?.enqueue({
         kind: "authorDelete",
@@ -1874,27 +1844,17 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
         },
       });
     },
-    [clientId, myRole, pushUndoSnapshot]
+    [commit, clientId, myRole]
   );
 
   // Undo / Redo handlers
   const handleUndo = useCallback(() => {
-    if (!canEdit || undoStack.length === 0) return;
-    const prevSnapshot = undoStack[undoStack.length - 1];
-    setUndoStack((s) => s.slice(0, -1));
-    setRedoStack((r) => [...r.slice(-39), elementsRef.current]);
-    setElements(prevSnapshot);
-    persistReplace(prevSnapshot);
-  }, [canEdit, persistReplace, undoStack]);
+    if (canEdit && interactionRef.current.kind === "none") undo();
+  }, [canEdit, undo]);
 
   const handleRedo = useCallback(() => {
-    if (!canEdit || redoStack.length === 0) return;
-    const nextSnapshot = redoStack[redoStack.length - 1];
-    setRedoStack((r) => r.slice(0, -1));
-    setUndoStack((u) => [...u.slice(-39), elementsRef.current]);
-    setElements(nextSnapshot);
-    persistReplace(nextSnapshot);
-  }, [canEdit, persistReplace, redoStack]);
+    if (canEdit && interactionRef.current.kind === "none") redo();
+  }, [canEdit, redo]);
 
   // Keyboard shortcuts (NO 'H' hand tool!)
   useEffect(() => {
@@ -2103,7 +2063,6 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
   const createTextElement = useCallback(
     (x: number, y: number, customText?: string) => {
       if (!canEdit) return;
-      pushUndoSnapshot();
       const textVal =
         customText !== undefined
           ? customText
@@ -2137,19 +2096,17 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
         createdByName: user.name,
         updatedAt: Date.now(),
       };
-      setElements((prev) => [...prev, newText]);
+      commit((prev) => [...prev, newText]);
       setSelectedIds([newText.id]);
       setShowRightPanel(true);
       setEditingTextId(newText.id);
       setTool("select");
-      persistUpsert(newText);
     },
     [
+      commit,
       canEdit,
       drawDefaults,
       initialBoard.id,
-      persistUpsert,
-      pushUndoSnapshot,
       user.email,
       user.id,
       user.name,
@@ -2399,6 +2356,11 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
       startStageY: pt.y,
       clickedElementId: el.id,
       items: itemsToMove,
+      before: captureFields(
+        elementsRef.current,
+        itemsToMove.map((item) => item.id),
+        ["x", "y"]
+      ),
       moved: false,
     };
     capturePointerSafe(e.pointerId);
@@ -2413,7 +2375,6 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
     e.stopPropagation();
     e.preventDefault();
     const pt = screenToStage(e.clientX, e.clientY);
-    pushUndoSnapshot();
     interactionRef.current = {
       kind: "resize",
       pointerId: e.pointerId,
@@ -2433,6 +2394,11 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
       },
       keepAspect:
         el.type === "image" || el.type === "video" || el.type === "document",
+      before: captureFields(
+        elementsRef.current,
+        [el.id],
+        ["x", "y", "width", "height", "x1", "y1", "x2", "y2"]
+      ),
     };
     capturePointerSafe(e.pointerId);
   };
@@ -2445,7 +2411,6 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
     const centerX = el.x + el.width / 2;
     const centerY = el.y + el.height / 2;
     const startAngle = Math.atan2(pt.y - centerY, pt.x - centerX);
-    pushUndoSnapshot();
     interactionRef.current = {
       kind: "rotate",
       pointerId: e.pointerId,
@@ -2454,9 +2419,18 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
       centerY,
       startAngle,
       origRotation: el.rotation ?? 0,
+      before: captureFields(elementsRef.current, [el.id], ["rotation"]),
     };
     capturePointerSafe(e.pointerId);
   };
+
+  const saveGesture = useCallback(
+    (before: ElementPatchEntry[]) => {
+      // Back where it started: nothing to save, but others may have seen it move
+      if (!commitFields(before)) broadcastLivePatches(before);
+    },
+    [broadcastLivePatches, commitFields]
+  );
 
   const finishInteraction = useCallback(
     (pointerId?: number) => {
@@ -2485,22 +2459,7 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
 
       if (inter.kind === "move") {
         if (inter.moved) {
-          const patches: Array<{ elementId: string; patch: Partial<BoardElement> }> =
-            [];
-          for (const item of inter.items) {
-            const finalEl = elementsRef.current.find((el) => el.id === item.id);
-            if (finalEl) {
-              patches.push({
-                elementId: finalEl.id,
-                patch: { x: finalEl.x, y: finalEl.y },
-              });
-            }
-          }
-          if (patches.length === 1) {
-            persistPatch(patches[0].elementId, patches[0].patch);
-          } else if (patches.length > 1) {
-            persistBatchPatch(patches);
-          }
+          saveGesture(inter.before);
         } else if (inter.clickedElementId && canEdit) {
           // Direct single click on a text element (without dragging) opens inline text editor!
           const clickedEl = elementsRef.current.find(
@@ -2519,32 +2478,8 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
         return;
       }
 
-      if (inter.kind === "resize") {
-        const finalEl = elementsRef.current.find(
-          (e) => e.id === inter.elementId
-        );
-        if (finalEl) {
-          persistPatch(finalEl.id, {
-            x: finalEl.x,
-            y: finalEl.y,
-            width: finalEl.width,
-            height: finalEl.height,
-            x1: finalEl.x1,
-            y1: finalEl.y1,
-            x2: finalEl.x2,
-            y2: finalEl.y2,
-          });
-        }
-        return;
-      }
-
-      if (inter.kind === "rotate") {
-        const finalEl = elementsRef.current.find(
-          (e) => e.id === inter.elementId
-        );
-        if (finalEl) {
-          persistPatch(finalEl.id, { rotation: finalEl.rotation });
-        }
+      if (inter.kind === "resize" || inter.kind === "rotate") {
+        saveGesture(inter.before);
         return;
       }
 
@@ -2598,15 +2533,13 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
         }
 
         if (toDelete.length > 0 || fragmentsToCreate.length > 0) {
-          pushUndoSnapshot();
           const delSet = new Set(toDelete);
           const nextElements = [
             ...elementsRef.current.filter((e) => !delSet.has(e.id)),
             ...fragmentsToCreate,
           ];
-          setElements(nextElements);
+          commit(nextElements);
           setSelectedIds((prev) => prev.filter((id) => !delSet.has(id)));
-          persistReplace(nextElements);
         }
         return;
       }
@@ -2616,9 +2549,7 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
         draftElementRef.current = null;
         setDraftElement(null);
         if ((finalEl.points?.length ?? 0) >= 2) {
-          pushUndoSnapshot();
-          setElements((prev) => [...prev, finalEl]);
-          persistUpsert(finalEl);
+          commit((prev) => [...prev, finalEl]);
         }
         realtimeRef.current?.sendEphemeral({
           type: "stroke:end",
@@ -2641,11 +2572,9 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
             : finalEl.width > 8 || finalEl.height > 8;
 
         if (isMeaningful) {
-          pushUndoSnapshot();
-          setElements((prev) => [...prev, finalEl]);
+          commit((prev) => [...prev, finalEl]);
           setSelectedIds([finalEl.id]);
           setTool("select");
-          persistUpsert(finalEl);
         }
         realtimeRef.current?.sendEphemeral({
           type: "stroke:end",
@@ -2655,16 +2584,14 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
       }
     },
     [
+      commit,
+      saveGesture,
       canEdit,
       clientId,
       drawDefaults.eraserMode,
       drawDefaults.eraserSize,
       handleDeleteElements,
       persistBatchPatch,
-      persistPatch,
-      persistReplace,
-      persistUpsert,
-      pushUndoSnapshot,
     ]
   );
 
@@ -2781,7 +2708,6 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
         e.clientY - inter.startClientY
       );
       if (!inter.moved && screenDist > 3) {
-        pushUndoSnapshot();
         inter.moved = true;
       }
       if (!inter.moved) return;
@@ -2822,7 +2748,7 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
         ])
       );
 
-      setElements((prev) =>
+      applyElements((prev) =>
         prev.map((el) => {
           const nextPos = movedMap.get(el.id);
           return nextPos ? { ...el, x: nextPos.x, y: nextPos.y } : el;
@@ -2922,7 +2848,7 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
         patch.y2 = Math.round(orig.y2 * sy);
       }
 
-      setElements((prev) =>
+      applyElements((prev) =>
         prev.map((el) =>
           el.id === inter.elementId ? { ...el, ...patch } : el
         )
@@ -2949,7 +2875,7 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
         ((currentAngle - inter.startAngle) * 180) / Math.PI;
       const deg = computeRotateSnap(rawDeg, snapEnabled && !e.altKey, e.shiftKey);
 
-      setElements((prev) =>
+      applyElements((prev) =>
         prev.map((el) =>
           el.id === inter.elementId ? { ...el, rotation: deg } : el
         )
@@ -3438,7 +3364,7 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
             onAuthorDelete={handleAuthorDelete}
             onMemberElementsDeleted={(ids) => {
               const delSet = new Set(ids);
-              setElements((prev) => prev.filter((e) => !delSet.has(e.id)));
+              applyElements((prev) => prev.filter((e) => !delSet.has(e.id)));
               setSelectedIds((prev) => prev.filter((id) => !delSet.has(id)));
             }}
             onBroadcastMemberUpdated={broadcastMemberUpdated}
@@ -3526,7 +3452,7 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
               setSelectedIds(ids);
               setEditingTextId(null);
             }}
-            onPatchElement={(id, patch) => handlePatchElement(id, patch, true)}
+            onPatchElement={(id, patch) => handlePatchElement(id, patch)}
             onDeleteElements={handleDeleteElements}
             onDuplicateElement={handleDuplicateElement}
             onMoveLayer={handleMoveLayer}
@@ -3614,8 +3540,8 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
                 }
               }}
               canEdit={canEdit}
-              canUndo={undoStack.length > 0}
-              canRedo={redoStack.length > 0}
+              canUndo={canUndo}
+              canRedo={canRedo}
               onUndo={handleUndo}
               onRedo={handleRedo}
               zoom={camera.zoom}
@@ -3771,23 +3697,20 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
                     canEdit={canEdit}
                     isEditingText={editingTextId === el.id}
                     onTextChange={(nextText) =>
-                      handlePatchElement(el.id, { text: nextText }, false)
+                      handlePatchElement(
+                        el.id,
+                        { text: nextText },
+                        { delayMs: 140 }
+                      )
                     }
                     onTextResize={(nextHeight) =>
-                      handlePatchElement(el.id, { height: nextHeight }, false)
+                      handlePatchElement(
+                        el.id,
+                        { height: nextHeight },
+                        { delayMs: 140 }
+                      )
                     }
-                    onTextBlur={() => {
-                      const current = elementsRef.current.find(
-                        (i) => i.id === el.id
-                      );
-                      if (current) {
-                        persistPatch(el.id, {
-                          text: current.text ?? "",
-                          height: current.height,
-                        });
-                      }
-                      setEditingTextId(null);
-                    }}
+                    onTextBlur={() => setEditingTextId(null)}
                     onVideoAutoHide={(elId) => {
                       handlePatchElement(elId, {
                         visible: false,
@@ -3937,6 +3860,11 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
                                     origY: singleSelected.y,
                                   },
                                 ],
+                                before: captureFields(
+                                  elementsRef.current,
+                                  [singleSelected.id],
+                                  ["x", "y"]
+                                ),
                                 moved: false,
                               };
                               capturePointerSafe(e.pointerId);
@@ -4023,6 +3951,11 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
                       startStageX: pt.x,
                       startStageY: pt.y,
                       items: itemsToMove,
+                      before: captureFields(
+                        elementsRef.current,
+                        itemsToMove.map((item) => item.id),
+                        ["x", "y"]
+                      ),
                       moved: false,
                     };
                     capturePointerSafe(e.pointerId);
@@ -4103,7 +4036,7 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
             drawDefaults={drawDefaults}
             customFonts={customFonts}
             onDrawDefaultsChange={setDrawDefaults}
-            onPatchElement={(id, patch) => handlePatchElement(id, patch, true)}
+            onPatchElement={(id, patch) => handlePatchElement(id, patch)}
             onBatchPatch={handleBatchPatch}
             onDeleteElements={handleDeleteElements}
             onDuplicateElement={handleDuplicateElement}
@@ -4134,7 +4067,7 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
         onMembersChange={setMembers}
         onMemberElementsDeleted={(ids) => {
           const delSet = new Set(ids);
-          setElements((prev) => prev.filter((e) => !delSet.has(e.id)));
+          applyElements((prev) => prev.filter((e) => !delSet.has(e.id)));
           setSelectedIds((prev) => prev.filter((id) => !delSet.has(id)));
         }}
         onBroadcastMemberUpdated={broadcastMemberUpdated}

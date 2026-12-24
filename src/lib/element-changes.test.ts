@@ -4,6 +4,7 @@ import {
   appendHistory,
   applyOps,
   applyPatch,
+  changeFromFields,
   changeToOps,
   diffElements,
   invertChange,
@@ -162,4 +163,21 @@ test("el historial une ajustes seguidos del mismo control y se limita a 40", () 
     s = appendHistory(s, { change: step(i, i + 1), at: 0, coalesce: false });
   }
   assert.equal(s.length, 40);
+});
+
+test("changeFromFields registra solo los campos del arrastre", () => {
+  const before = [
+    { elementId: "a", patch: { x: 0, y: 0 } },
+    { elementId: "b", patch: { x: 5, y: 0 } },
+    { elementId: "borrado", patch: { x: 1 } },
+  ];
+  const current = [
+    el("a", { x: 10, strokeColor: "green" }),
+    el("b", { x: 5 }),
+  ];
+  assert.deepEqual(changeFromFields(before, current), {
+    created: [],
+    patches: [{ elementId: "a", before: { x: 0 }, after: { x: 10 } }],
+    deleted: [],
+  });
 });

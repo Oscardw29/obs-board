@@ -6,7 +6,6 @@ import {
   deleteElements,
   deleteElementsByAuthor,
   patchElement,
-  replaceElements,
   setElementsVisibilityByAuthor,
   upsertElement,
   upsertManyElements,
@@ -31,7 +30,6 @@ type ElementMutationBody =
       senderId: string;
       patches: ElementPatchEntry[];
     }
-  | { action: "replace"; senderId: string; elements: BoardElement[] }
   | { action: "delete"; senderId: string; elementIds: string[] }
   | {
       action: "triggerVideo";
@@ -171,19 +169,6 @@ async function applyMutation(
       senderId
     );
     return NextResponse.json({ ok: true, elements: res.elements });
-  }
-
-  if (body.action === "replace") {
-    const res = await replaceElements(boardId, user, body.elements);
-    if (!res.ok) {
-      return NextResponse.json({ error: res.error }, { status: res.status });
-    }
-    realtimeHub.broadcast(
-      boardId,
-      { type: "elements:replace", senderId, elements: body.elements },
-      senderId
-    );
-    return NextResponse.json({ ok: true });
   }
 
   if (body.action === "delete") {

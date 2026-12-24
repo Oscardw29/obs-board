@@ -5,7 +5,6 @@ export type QueuedBoardAction = {
   kind:
     | "upsertMany"
     | "batchPatch"
-    | "replace"
     | "delete"
     | "triggerVideo"
     | "controlAudio"

@@ -334,11 +334,6 @@ export interface LiveStrokeBroadcast {
 
 export type RealtimeEvent =
   | {
-      type: "elements:replace";
-      senderId: string;
-      elements: BoardElement[];
-    }
-  | {
       type: "element:upsert";
       senderId: string;
       element: BoardElement;

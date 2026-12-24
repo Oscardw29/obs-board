@@ -220,3 +220,16 @@ export function appendHistory(
   }
   return [...stack, entry].slice(-HISTORY_LIMIT);
 }
+
+/** The change made by a gesture, given the values its fields had when it started. */
+export function changeFromFields(
+  before: ElementPatchEntry[],
+  current: BoardElement[]
+): BoardChange {
+  const start = new Map(before.map((p) => [p.elementId, p.patch]));
+  const touched = current.filter((el) => start.has(el.id));
+  return diffElements(
+    touched.map((el) => applyPatch(el, start.get(el.id)!)),
+    touched
+  );
+}
