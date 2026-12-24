@@ -151,17 +151,41 @@ function nextGroupName(elements: BoardElement[]): string {
   );
 }
 
+/** Animation a new group takes from the topmost animated group that joins it whole. */
+function inheritedAnimation(
+  elements: BoardElement[],
+  chosen: Set<string>
+): Pick<BoardElement, "groupAnimation"> {
+  for (const members of getGroups(elements).values()) {
+    const { groupAnimation } = members[0];
+    if (
+      groupAnimation &&
+      (["entrance", "loop", "light", "exit"] as const).some(
+        (phase) => (groupAnimation[phase] ?? "none") !== "none"
+      ) &&
+      members.every((el) => chosen.has(el.id))
+    ) {
+      return { groupAnimation };
+    }
+  }
+  return {};
+}
+
 export function groupElements(
   elements: BoardElement[],
   ids: string[],
   groupId: string
 ): BoardElement[] {
   const chosen = new Set(ids);
-  const groupName = nextGroupName(elements.filter((el) => !chosen.has(el.id)));
+  const group = {
+    groupId,
+    groupName: nextGroupName(elements.filter((el) => !chosen.has(el.id))),
+    ...inheritedAnimation(elements, chosen),
+  };
   return restack(
     layerRows(
       elements.map((el) =>
-        chosen.has(el.id) ? { ...el, groupId, groupName } : el
+        chosen.has(el.id) ? { ...withoutGroup(el), ...group } : el
       )
     )
   );
@@ -171,6 +195,7 @@ function withoutGroup(el: BoardElement): BoardElement {
   const next = { ...el };
   delete next.groupId;
   delete next.groupName;
+  delete next.groupAnimation;
   return next;
 }
 
@@ -259,7 +284,7 @@ export function duplicateElements(
   author: Partial<BoardElement>
 ): BoardElement[] {
   const originals = topFirst(elements.filter((el) => ids.includes(el.id)));
-  const copiedGroups = new Map<string, { groupId: string; groupName: string }>();
+  const copiedGroups = new Map<string, Partial<BoardElement>>();
   const known = [...elements];
   const firstZ = getNextZIndex(elements);
 
@@ -270,7 +295,11 @@ export function duplicateElements(
       el.groupId &&
       originals.filter((o) => o.groupId === el.groupId).length > 1
     ) {
-      group = { groupId: newId(), groupName: nextGroupName(known) };
+      group = {
+        groupId: newId(),
+        groupName: nextGroupName(known),
+        ...(el.groupAnimation && { groupAnimation: el.groupAnimation }),
+      };
       copiedGroups.set(el.groupId, group);
     }
     const copy: BoardElement = {

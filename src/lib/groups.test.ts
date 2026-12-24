@@ -217,3 +217,27 @@ test("con la misma altura se conserva quién se ve encima", () => {
   ];
   assert.equal(order(groupElements(tied, ["x", "y"], "g")), "abajo encima x y");
 });
+
+test("la animación del grupo se hereda, se quita y se copia", () => {
+  const top = { loop: "float" } as const;
+  const low = { loop: "pulse" } as const;
+  let s = groupElements(board("a", "b", "c", "d", "x"), ["a", "b"], "g1");
+  assert.ok(s.every((e) => !e.groupAnimation));
+  s = groupElements(s, ["c", "d"], "g2").map((e) =>
+    e.groupId ? { ...e, groupAnimation: e.groupId === "g2" ? top : low } : e
+  );
+  const joined = groupElements(s, ["a", "b", "c", "d", "x"], "g3");
+  assert.ok(joined.every((e) => e.groupAnimation?.loop === "float"));
+  let n = 0;
+  const copies = duplicateElements(joined, joined.map((e) => e.id), () => `n${++n}`, {});
+  assert.ok(copies.every((e) => e.groupAnimation?.loop === "float"));
+  assert.ok(ungroupElements(joined, "g3").every((e) => !("groupAnimation" in e)));
+});
+
+test("sacar piezas de un grupo animado no se lleva su animación", () => {
+  const s = groupElements(board("a", "b", "c", "x"), ["a", "b", "c"], "g").map((e) =>
+    e.groupId ? { ...e, groupAnimation: { loop: "float" as const } } : e
+  );
+  const next = groupElements(s, ["a", "x"], "h").filter((e) => e.groupId === "h");
+  assert.ok(next.length === 2 && next.every((e) => !("groupAnimation" in e)));
+});
