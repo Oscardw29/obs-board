@@ -616,7 +616,7 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
 
   // Sync Queue setup
   useEffect(() => {
-    const q = new BoardSyncQueue({
+    const q = BoardSyncQueue.open({
       boardId: initialBoard.id,
       onError: setSaveError,
       onRejected: () => {
@@ -627,6 +627,10 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
       beforeSend: async () => realtimeRef.current?.settled(),
     });
     syncQueueRef.current = q;
+    // Reopened before the last changes were saved: this page loaded without them
+    if (q.hasPendingWork()) {
+      void q.whenIdle(60_000).then(() => resyncBoardSnapshot(false));
+    }
     return () => {
       q.detach();
       syncQueueRef.current = null;
@@ -636,20 +640,6 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
       }
     };
   }, [initialBoard.id, resyncBoardSnapshot, router]);
-
-  // Closing or reloading the tab with unsaved changes
-  useEffect(() => {
-    const onBeforeUnload = (e: BeforeUnloadEvent) => {
-      if (syncQueueRef.current?.hasPendingWork()) e.preventDefault();
-    };
-    const onPageHide = () => syncQueueRef.current?.sendRemainingOnUnload();
-    window.addEventListener("beforeunload", onBeforeUnload);
-    window.addEventListener("pagehide", onPageHide);
-    return () => {
-      window.removeEventListener("beforeunload", onBeforeUnload);
-      window.removeEventListener("pagehide", onPageHide);
-    };
-  }, []);
 
   const handleBackClick = async (e: React.MouseEvent) => {
     const queue = syncQueueRef.current;
@@ -1416,6 +1406,19 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
       });
     },
     [canEdit, clientId]
+  );
+
+  // Playback, not an edit: undoing it would play the clip again on stream
+  const handleVideoAutoHide = useCallback(
+    (elementId: string) => {
+      if (!canEdit) return;
+      const patch: ElementPatch = { visible: false, playing: false };
+      applyElements((prev) =>
+        prev.map((e) => (e.id === elementId ? applyPatch(e, patch) : e))
+      );
+      persistBatchPatch([{ elementId, patch }]);
+    },
+    [applyElements, canEdit, persistBatchPatch]
   );
 
   const handleAudioWaveformDecoded = useCallback(
@@ -3766,12 +3769,7 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
                       )
                     }
                     onTextBlur={() => setEditingTextId(null)}
-                    onVideoAutoHide={(elId) => {
-                      handlePatchElement(elId, {
-                        visible: false,
-                        playing: false,
-                      });
-                    }}
+                    onVideoAutoHide={handleVideoAutoHide}
                     onAudioControl={handleControlAudio}
                     onAudioWaveformDecoded={handleAudioWaveformDecoded}
                     onPointerDown={(e) => handleElementPointerDown(e, el)}

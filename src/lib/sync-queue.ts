@@ -43,6 +43,15 @@ function mergeActions(
   return null;
 }
 
+export interface BoardSyncQueueOptions {
+  boardId: string;
+  onError?: (msg: string | null) => void;
+  /** A change was refused for good; called once nothing else is pending. */
+  onRejected?: () => void;
+  beforeSend?: () => Promise<void>;
+  retryDelaysMs?: number[];
+}
+
 /** Sends board changes one at a time, in order, keeping each one until the server answers. */
 export class BoardSyncQueue {
   private queue: QueuedBoardAction[] = [];
@@ -50,28 +59,30 @@ export class BoardSyncQueue {
   private delayTimer: ReturnType<typeof setTimeout> | null = null;
   private idleWaiters = new Set<() => void>();
   private detached = false;
-  private readonly boardId: string;
-  private readonly onError?: (msg: string | null) => void;
-  private readonly onRejected?: () => void;
-  private readonly beforeSend?: () => Promise<void>;
-  private readonly retryDelaysMs: number[];
+  private options: BoardSyncQueueOptions;
 
-  constructor(options: {
-    boardId: string;
-    onError?: (msg: string | null) => void;
-    /** A change was refused for good; called once nothing else is pending. */
-    onRejected?: () => void;
-    beforeSend?: () => Promise<void>;
-    retryDelaysMs?: number[];
-  }) {
-    this.boardId = options.boardId;
-    this.onError = options.onError;
-    this.onRejected = options.onRejected;
-    this.beforeSend = options.beforeSend;
-    this.retryDelaysMs = options.retryDelaysMs ?? RETRY_DELAYS_MS;
+  /** Queues still saving after their editor closed, by board. */
+  private static unfinished = new Map<string, BoardSyncQueue>();
+
+  /** Continues the board's unfinished queue, so an old change can't land after a newer one. */
+  static open(options: BoardSyncQueueOptions): BoardSyncQueue {
+    const existing = BoardSyncQueue.unfinished.get(options.boardId);
+    if (!existing) return new BoardSyncQueue(options);
+    BoardSyncQueue.unfinished.delete(options.boardId);
+    existing.options = options;
+    existing.detached = false;
+    return existing;
+  }
+
+  constructor(options: BoardSyncQueueOptions) {
+    this.options = options;
   }
 
   enqueue(action: QueuedBoardAction, opts?: { delayMs?: number }): void {
+    if (!this.hasPendingWork() && typeof window !== "undefined") {
+      window.addEventListener("beforeunload", this.askBeforeLeaving);
+      window.addEventListener("pagehide", this.sendRemainingOnUnload);
+    }
     const last = this.queue[this.queue.length - 1];
     const merged = last ? mergeActions(last, action) : null;
     if (merged) this.queue[this.queue.length - 1] = merged;
@@ -118,30 +129,35 @@ export class BoardSyncQueue {
     });
   }
 
-  /** Last attempt while the page closes. Every action is safe to receive twice. */
-  sendRemainingOnUnload(): void {
+  private askBeforeLeaving = (e: Event): void => e.preventDefault();
+
+  /** Last attempt while the page closes. */
+  sendRemainingOnUnload = (): void => {
     const remaining = this.inFlight
       ? [this.inFlight, ...this.queue]
       : this.queue;
     for (const action of remaining) {
       this.post(action, { keepalive: true }).catch(() => {});
     }
-  }
+  };
 
   /** Stops reporting to the editor but still sends whatever is pending. */
   detach(): void {
     this.detached = true;
+    if (this.hasPendingWork()) {
+      BoardSyncQueue.unfinished.set(this.options.boardId, this);
+    }
   }
 
   private report(msg: string | null): void {
-    if (!this.detached) this.onError?.(msg);
+    if (!this.detached) this.options.onError?.(msg);
   }
 
   private post(
     action: QueuedBoardAction,
     init: RequestInit
   ): Promise<Response> {
-    return fetch(`/api/boards/${encodeURIComponent(this.boardId)}/elements`, {
+    return fetch(`/api/boards/${encodeURIComponent(this.options.boardId)}/elements`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(action.payload),
@@ -166,7 +182,12 @@ export class BoardSyncQueue {
       else if (!rejected) this.report(null);
     }
 
-    if (rejected && !this.detached) this.onRejected?.();
+    if (typeof window !== "undefined") {
+      window.removeEventListener("beforeunload", this.askBeforeLeaving);
+      window.removeEventListener("pagehide", this.sendRemainingOnUnload);
+    }
+    if (this.detached) BoardSyncQueue.unfinished.delete(this.options.boardId);
+    else if (rejected) this.options.onRejected?.();
     for (const resolve of Array.from(this.idleWaiters)) resolve();
   }
 
@@ -174,7 +195,7 @@ export class BoardSyncQueue {
   private async sendUntilAnswered(action: QueuedBoardAction): Promise<boolean> {
     for (let attempt = 0; ; attempt++) {
       try {
-        await this.beforeSend?.();
+        await this.options.beforeSend?.();
         const res = await this.post(action, {
           signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
         });
@@ -196,8 +217,8 @@ export class BoardSyncQueue {
           "Sin conexión con el servidor. Tus cambios se guardarán cuando vuelva."
         );
       }
-      const delay =
-        this.retryDelaysMs[Math.min(attempt, this.retryDelaysMs.length - 1)];
+      const delays = this.options.retryDelaysMs ?? RETRY_DELAYS_MS;
+      const delay = delays[Math.min(attempt, delays.length - 1)];
       await new Promise((r) => setTimeout(r, delay));
     }
   }

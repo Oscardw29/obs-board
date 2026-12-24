@@ -34,7 +34,8 @@ import { ConfirmModal } from "./ui/ConfirmModal";
 interface DashboardClientProps {
   user: User;
   mode: "local" | "cloud";
-  initialBoards: BoardSummary[];
+  /** null when the list couldn't be read. */
+  initialBoards: BoardSummary[] | null;
   initialMediaCount: number;
 }
 
@@ -118,11 +119,14 @@ export const DashboardClient: React.FC<DashboardClientProps> = ({
   initialBoards,
   initialMediaCount,
 }) => {
-  const [boards, setBoards] = useState<BoardSummary[]>(initialBoards);
+  const [boards, setBoards] = useState<BoardSummary[]>(initialBoards ?? []);
   const [mediaCount, setMediaCount] = useState(initialMediaCount);
   const router = useRouter();
 
-  useEffect(() => setBoards(initialBoards), [initialBoards]);
+  // A failed read keeps the boards already on screen
+  useEffect(() => {
+    if (initialBoards) setBoards(initialBoards);
+  }, [initialBoards]);
   useEffect(() => setMediaCount(initialMediaCount), [initialMediaCount]);
 
   // Going back or returning to this tab can show an old copy of the page
@@ -347,6 +351,22 @@ export const DashboardClient: React.FC<DashboardClientProps> = ({
 
       {/* Main content */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-8 space-y-6">
+        {!initialBoards && (
+          <div
+            role="alert"
+            className="flex items-center justify-between gap-3 rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-xs text-rose-200"
+          >
+            <span>No se pudieron cargar tus tableros.</span>
+            <button
+              type="button"
+              onClick={() => router.refresh()}
+              className="text-rose-300 hover:text-white font-medium shrink-0"
+            >
+              Reintentar
+            </button>
+          </div>
+        )}
+
         {actionError && (
           <div className="flex items-center justify-between gap-3 rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-xs text-rose-200">
             <span>{actionError}</span>
@@ -410,7 +430,7 @@ export const DashboardClient: React.FC<DashboardClientProps> = ({
         </div>
 
         {/* Boards Grid */}
-        {visibleBoards.length === 0 ? (
+        {!initialBoards && boards.length === 0 ? null : visibleBoards.length === 0 ? (
           <div className="rounded-2xl border border-dashed border-white/[0.12] bg-studio-900/40 py-20 px-6 text-center space-y-4">
             <div className="w-12 h-12 rounded-2xl bg-sky-500/10 border border-sky-400/20 flex items-center justify-center mx-auto text-sky-400">
               <Layers className="w-6 h-6" />

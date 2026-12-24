@@ -19,6 +19,7 @@ import {
   type User,
 } from "@/types/board";
 import { isSupabaseConfigured } from "./config";
+import { isPermanentDbError } from "./db-errors";
 import { applyPatch, mergePatches } from "./element-changes";
 import { getUploadsDir, mutateLocalDb, readLocalDb } from "./local-db";
 import {
@@ -196,6 +197,7 @@ function backgroundFromRow(row: {
   };
 }
 
+/** Throws when the list can't be read, so a failure never looks like having no boards. */
 export async function listBoardsForUser(user: User): Promise<BoardSummary[]> {
   if (isSupabaseConfigured()) {
     const supabase = await getCloudDbClient();
@@ -203,10 +205,12 @@ export async function listBoardsForUser(user: User): Promise<BoardSummary[]> {
 
     const emailLower = user.email.toLowerCase();
 
-    const { data: memberships } = await supabase
+    const { data: memberships, error: membershipsErr } = await supabase
       .from("board_members")
       .select("board_id")
       .ilike("email", emailLower);
+
+    if (membershipsErr) throw new Error(formatSupabaseError(membershipsErr));
 
     const sharedBoardIds = (memberships ?? []).map((m) => m.board_id as string);
 
@@ -221,9 +225,7 @@ export async function listBoardsForUser(user: User): Promise<BoardSummary[]> {
       .eq("owner_id", user.id)
       .order("updated_at", { ascending: false });
 
-    if (ownedErr) {
-      console.error("[listBoardsForUser] ownedBoards error:", ownedErr);
-    }
+    if (ownedErr) throw new Error(formatSupabaseError(ownedErr));
 
     let sharedBoards: typeof ownedBoards = [];
     if (sharedBoardIds.length > 0) {
@@ -235,9 +237,7 @@ export async function listBoardsForUser(user: User): Promise<BoardSummary[]> {
         .in("id", sharedBoardIds)
         .neq("owner_id", user.id)
         .order("updated_at", { ascending: false });
-      if (sharedErr) {
-        console.error("[listBoardsForUser] sharedBoards error:", sharedErr);
-      }
+      if (sharedErr) throw new Error(formatSupabaseError(sharedErr));
       sharedBoards = data ?? [];
     }
 
@@ -1107,12 +1107,15 @@ const SUPABASE_UNAVAILABLE: StoreFailure = {
   status: 503,
 };
 
-/** 5xx failures are retried by the editor; invalid data (SQLSTATE 22/23) never would succeed. */
-function dbFailure(err: { code?: string; message: string }): StoreFailure {
+/** The editor retries 5xx answers and drops the change on 4xx. */
+function dbFailure(
+  err: { code?: string; message: string },
+  httpStatus: number
+): StoreFailure {
   return {
     ok: false,
     error: formatSupabaseError(err),
-    status: /^2[23]/.test(err.code ?? "") ? 400 : 500,
+    status: isPermanentDbError(httpStatus, err.code) ? 400 : 500,
   };
 }
 
@@ -1170,7 +1173,7 @@ export async function upsertManyElements(
   if (isSupabaseConfigured()) {
     const supabase = await getCloudDbClient();
     if (!supabase) return SUPABASE_UNAVAILABLE;
-    const { error } = await supabase.from("board_elements").upsert(
+    const { error, status } = await supabase.from("board_elements").upsert(
       normalized.map((el) => ({
         id: el.id,
         board_id: boardId,
@@ -1180,7 +1183,7 @@ export async function upsertManyElements(
         updated_at: nowIso,
       }))
     );
-    if (error) return dbFailure(error);
+    if (error) return dbFailure(error, status);
     await supabase
       .from("boards")
       .update({ updated_at: nowIso })
@@ -1234,11 +1237,11 @@ async function writePatches(
   if (isSupabaseConfigured()) {
     const supabase = await getCloudDbClient();
     if (!supabase) return SUPABASE_UNAVAILABLE;
-    const { data, error } = await supabase.rpc("patch_board_elements", {
+    const { data, error, status } = await supabase.rpc("patch_board_elements", {
       target_board_id: boardId,
       patches,
     });
-    if (error) return dbFailure(error);
+    if (error) return dbFailure(error, status);
     return { ok: true, elements: (data ?? []) as BoardElement[] };
   }
 
@@ -1272,12 +1275,15 @@ export async function deleteElements(
   if (isSupabaseConfigured()) {
     const supabase = await getCloudDbClient();
     if (!supabase) return SUPABASE_UNAVAILABLE;
-    const { error } = await supabase
-      .from("board_elements")
-      .delete()
-      .eq("board_id", boardId)
-      .in("id", elementIds);
-    if (error) return dbFailure(error);
+    // The ids travel in the URL, which has a length limit
+    for (let i = 0; i < elementIds.length; i += 100) {
+      const { error, status } = await supabase
+        .from("board_elements")
+        .delete()
+        .eq("board_id", boardId)
+        .in("id", elementIds.slice(i, i + 100));
+      if (error) return dbFailure(error, status);
+    }
     await supabase
       .from("boards")
       .update({ updated_at: nowIso })
@@ -1316,11 +1322,11 @@ async function findElementIdsByAuthor(
   if (isSupabaseConfigured()) {
     const supabase = await getCloudDbClient();
     if (!supabase) return SUPABASE_UNAVAILABLE;
-    const { data, error } = await supabase
+    const { data, error, status } = await supabase
       .from("board_elements")
       .select("data")
       .eq("board_id", boardId);
-    if (error) return dbFailure(error);
+    if (error) return dbFailure(error, status);
     elements = data.map((row) => row.data as BoardElement);
   } else {
     elements = readLocalDb().elements.filter((el) => el.boardId === boardId);

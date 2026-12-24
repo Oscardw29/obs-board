@@ -230,3 +230,59 @@ test("hasPendingField distingue los campos que aún no se han guardado", async (
   await queue.whenIdle(1000);
   assert.equal(conflict("a", { strokeColor: "blue" }), false);
 });
+
+test("protege la salida mientras quede algo pendiente, también sin editor", async () => {
+  const page = new EventTarget();
+  (globalThis as { window?: unknown }).window = page;
+  try {
+    const { queue, bodies, patch } = setup([500]);
+    const asks = () => {
+      const e = new Event("beforeunload", { cancelable: true });
+      page.dispatchEvent(e);
+      return e.defaultPrevented;
+    };
+    assert.equal(asks(), false);
+    patch("a", { x: 1 });
+    queue.detach();
+    assert.equal(asks(), true);
+    const before = bodies.length;
+    page.dispatchEvent(new Event("pagehide"));
+    assert.equal(bodies.length, before + 1);
+    await queue.whenIdle(1000);
+    assert.equal(asks(), false);
+  } finally {
+    delete (globalThis as { window?: unknown }).window;
+  }
+});
+
+test("reabrir un tablero continúa la cola que quedó pendiente", async () => {
+  const bodies = server();
+  const patch = (x: number) => ({
+    kind: "batchPatch" as const,
+    payload: {
+      action: "batchPatch",
+      patches: [{ elementId: "a", patch: { x } }],
+    },
+  });
+  const messages: Array<string | null> = [];
+  const first = BoardSyncQueue.open({ boardId: "reabierto" });
+  first.enqueue(patch(1));
+  first.detach();
+  const second = BoardSyncQueue.open({
+    boardId: "reabierto",
+    onError: (m) => messages.push(m),
+  });
+  assert.equal(second, first);
+  second.enqueue(patch(2));
+  assert.equal(await second.whenIdle(1000), true);
+  assert.deepEqual(
+    bodies.map((b) => patchesOf(b)),
+    [
+      [{ elementId: "a", patch: { x: 1 } }],
+      [{ elementId: "a", patch: { x: 2 } }],
+    ]
+  );
+  assert.ok(messages.length > 0);
+  second.detach();
+  assert.notEqual(BoardSyncQueue.open({ boardId: "reabierto" }), first);
+});

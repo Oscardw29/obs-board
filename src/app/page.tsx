@@ -28,7 +28,10 @@ export default async function HomePage({
   }
 
   const [boards, media] = await Promise.all([
-    listBoardsForUser(user),
+    listBoardsForUser(user).catch((err) => {
+      console.error("[home] boards:", err);
+      return null;
+    }),
     listMediaForUser(user),
   ]);
 
