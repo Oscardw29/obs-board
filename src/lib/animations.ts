@@ -1,4 +1,3 @@
-import type React from "react";
 import type {
   AnimationEasing,
   AnimationOptions,
@@ -892,93 +891,6 @@ export function readGlow(a: ReadAnimation): Glow | null {
     default:
       return null;
   }
-}
-
-const ENTRANCE_KEYFRAMES: Partial<Record<EntranceAnimation, string>> = {
-  none: "",
-  fadeIn: "obFadeIn",
-  popIn: "obPopIn",
-  slideUp: "obSlideUp",
-  slideDown: "obSlideDown",
-  slideLeft: "obSlideLeft",
-  slideRight: "obSlideRight",
-  zoomBounce: "obZoomBounce",
-  spinIn: "obSpinIn",
-  blurIn: "obBlurIn",
-  flipIn: "obFlipIn",
-};
-
-const LOOP_KEYFRAMES: Partial<Record<LoopAnimation, string>> = {
-  none: "",
-  float: "obFloat",
-  pulse: "obPulse",
-  glowPulse: "obGlowPulse",
-  wiggle: "obWiggle",
-  spinSlow: "obSpinSlow",
-  bounce: "obBounce",
-  shake: "obShake",
-  heartbeat: "obHeartbeat",
-  rainbowHue: "obRainbowHue",
-};
-
-const EXIT_KEYFRAMES: Partial<Record<ExitAnimation, string>> = {
-  none: "",
-  fadeOut: "obFadeOut",
-  popOut: "obPopOut",
-  slideUpOut: "obSlideUpOut",
-  slideDownOut: "obSlideDownOut",
-  slideLeftOut: "obSlideLeftOut",
-  slideRightOut: "obSlideRightOut",
-  blurOut: "obBlurOut",
-};
-
-export function buildAnimationStyle(
-  config: ElementAnimationConfig | undefined,
-  phase: "enter" | "exit"
-): React.CSSProperties {
-  if (!config) return {};
-
-  const intensity = Math.min(2, Math.max(0.3, config.intensity ?? 1));
-  const style: Record<string, string | number> = {
-    "--anim-amp": intensity,
-  };
-
-  if (phase === "exit") {
-    const exitKey = config.exit ?? "none";
-    const kf = EXIT_KEYFRAMES[exitKey];
-    if (!kf) return style as React.CSSProperties;
-    const dur = Math.max(120, config.exitDurationMs ?? 320);
-    return {
-      ...style,
-      animation: `${kf} ${dur}ms cubic-bezier(0.23, 1, 0.32, 1) forwards`,
-    } as React.CSSProperties;
-  }
-
-  const parts: string[] = [];
-  const entrance = config.entrance ?? "none";
-  const entranceKf = ENTRANCE_KEYFRAMES[entrance];
-  const entranceDur = Math.max(120, config.entranceDurationMs ?? 450);
-  const entranceDelay = Math.max(0, config.entranceDelayMs ?? 0);
-  const easing = config.entranceEasing ?? "cubic-bezier(0.23, 1, 0.32, 1)";
-
-  if (entranceKf) {
-    parts.push(`${entranceKf} ${entranceDur}ms ${easing} ${entranceDelay}ms both`);
-  }
-
-  const loop = config.loop ?? "none";
-  const loopKf = LOOP_KEYFRAMES[loop];
-  if (loopKf) {
-    const loopDur = Math.max(400, config.loopDurationMs ?? 2400);
-    const loopDelay = entranceKf ? entranceDur + entranceDelay : 0;
-    const loopEase = loop === "spinSlow" || loop === "rainbowHue" ? "linear" : "ease-in-out";
-    parts.push(`${loopKf} ${loopDur}ms ${loopEase} ${loopDelay}ms infinite`);
-  }
-
-  if (parts.length > 0) {
-    style.animation = parts.join(", ");
-  }
-
-  return style as React.CSSProperties;
 }
 
 export const BUILT_IN_PRESETS: StylePreset[] = [

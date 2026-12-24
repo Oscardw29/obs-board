@@ -12,6 +12,7 @@ import {
   type RealtimeEvent,
 } from "@/types/board";
 import { StageElement } from "./StageElement";
+import { useGroupStages } from "./useElementAnimation";
 
 interface ObsStageClientProps {
   boardId: string;
@@ -325,6 +326,8 @@ export const ObsStageClient: React.FC<ObsStageClientProps> = ({
     };
   }, [boardId, clientId, obsToken, resyncSnapshot]);
 
+  const groups = useGroupStages(elements);
+
   return (
     <div
       className="obs-stage-root fixed inset-0 flex items-center justify-center"
@@ -358,7 +361,12 @@ export const ObsStageClient: React.FC<ObsStageClientProps> = ({
           />
         )}
         {elements.map((el) => (
-          <StageElement key={el.id} element={el} mode="obs" />
+          <StageElement
+            key={el.id}
+            element={el}
+            group={el.groupId ? groups.get(el.groupId) : undefined}
+            mode="obs"
+          />
         ))}
         {Object.values(liveDrafts).map((draft) => (
           <StageElement key={draft.element.id} element={draft.element} mode="obs" />

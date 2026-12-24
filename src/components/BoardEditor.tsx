@@ -103,6 +103,7 @@ import { LeftDockPanel } from "./LeftDockPanel";
 import { OnboardingTutorial } from "./OnboardingTutorial";
 import { ShareModal } from "./ShareModal";
 import { StageElement } from "./StageElement";
+import { useGroupStages } from "./useElementAnimation";
 import {
   StyleInspectorPanel,
   type DrawDefaults,
@@ -3386,6 +3387,7 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
   const singleSelected =
     selectedElements.length === 1 ? selectedElements[0] : null;
   const lockedIds = useMemo(() => getLockedIds(elements), [elements]);
+  const groupStages = useGroupStages(elements);
   const isWholeGroup = selectedGroupId(selectedIds, elements) !== null;
   const transformable = useMemo(
     () => selectedElements.filter((el) => !lockedIds.has(el.id)),
@@ -3931,6 +3933,7 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
                     element={
                       markedErase ? { ...el, opacity: (el.opacity ?? 1) * 0.3 } : el
                     }
+                    group={el.groupId ? groupStages.get(el.groupId) : undefined}
                     mode="editor"
                     zoom={camera.zoom}
                     canEdit={canEdit}
