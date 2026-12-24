@@ -1,5 +1,15 @@
-import type { BoardElement, ElementPatchEntry } from "@/types/board";
-import { getNextElementName, getNextZIndex } from "./geometry.ts";
+import type {
+  BoardElement,
+  ElementPatchEntry,
+  StrokePoint,
+} from "@/types/board";
+import {
+  getGroupBounds,
+  getNextElementName,
+  getNextZIndex,
+  normalizeStrokePoints,
+} from "./geometry.ts";
+import { roundCents } from "./transform.ts";
 
 /** One line of the layers panel. `key` is the element id or the group id. */
 export type LayerRow =
@@ -8,8 +18,9 @@ export type LayerRow =
 
 const DUPLICATE_OFFSET = 36;
 
+/** With equal heights, the later element is painted on top. */
 function topFirst(elements: BoardElement[]): BoardElement[] {
-  return [...elements].sort((a, b) => b.zIndex - a.zIndex);
+  return [...elements].reverse().sort((a, b) => b.zIndex - a.zIndex);
 }
 
 /** Members from top to bottom. An id left on a single element is not a group. */
@@ -286,4 +297,84 @@ export function visibilityPatches(
   const chosen = elements.filter((el) => ids.includes(el.id));
   const visible = !chosen.some((el) => el.visible);
   return chosen.map((el) => ({ elementId: el.id, patch: { visible } }));
+}
+
+export type AlignMode = "left" | "cx" | "right" | "top" | "cy" | "bottom";
+
+/** What aligning moves separately: each whole group counts as one piece. */
+export function alignPieces(
+  elements: BoardElement[],
+  ids: string[]
+): BoardElement[][] {
+  const chosen = elements.filter((el) => ids.includes(el.id));
+  const pieces: BoardElement[][] = [];
+  for (const members of getGroups(elements).values()) {
+    if (members.every((el) => chosen.includes(el))) pieces.push(members);
+  }
+  const grouped = new Set(pieces.flat());
+  return [
+    ...pieces,
+    ...chosen.filter((el) => !grouped.has(el)).map((el) => [el]),
+  ];
+}
+
+export function alignElements(
+  elements: BoardElement[],
+  ids: string[],
+  mode: AlignMode
+): ElementPatchEntry[] {
+  const pieces = alignPieces(elements, ids);
+  const target = getGroupBounds(pieces.flat());
+  if (pieces.length < 2 || !target) return [];
+  const locked = getLockedIds(elements);
+  const horizontal = mode === "left" || mode === "cx" || mode === "right";
+
+  const moved = new Map<string, Partial<BoardElement>>();
+  for (const piece of pieces) {
+    const delta = target[mode] - getGroupBounds(piece)![mode];
+    if (Math.abs(delta) < 0.01) continue;
+    for (const el of piece) {
+      if (locked.has(el.id)) continue;
+      moved.set(
+        el.id,
+        horizontal
+          ? { x: roundCents(el.x + delta) }
+          : { y: roundCents(el.y + delta) }
+      );
+    }
+  }
+  return elements.flatMap((el) => {
+    const patch = moved.get(el.id);
+    return patch ? [{ elementId: el.id, patch }] : [];
+  });
+}
+
+/** What is left of a partly erased stroke, at the stroke's own height. */
+export function strokeFragments(
+  stroke: BoardElement,
+  runs: StrokePoint[][],
+  elements: BoardElement[],
+  newId: () => string
+): BoardElement[] {
+  const known = [...elements];
+  const base = groupOf(stroke.id, elements) ? stroke : withoutGroup(stroke);
+  return runs.map((run) => {
+    const { x, y, width, height, points } = normalizeStrokePoints(run);
+    const fragment: BoardElement = {
+      ...base,
+      id: newId(),
+      name: getNextElementName("freehand", known),
+      x,
+      y,
+      width,
+      height,
+      viewBoxWidth: width,
+      viewBoxHeight: height,
+      points,
+      rotation: 0,
+      updatedAt: Date.now(),
+    };
+    known.push(fragment);
+    return fragment;
+  });
 }

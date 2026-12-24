@@ -66,6 +66,7 @@ import {
   type TextFontFamily,
   type ToolType,
 } from "@/types/board";
+import type { AlignMode } from "@/lib/groups";
 import {
   formatAudioTime,
   getLiveAudioTime,
@@ -103,6 +104,10 @@ interface StyleInspectorPanelProps {
   tool: ToolType;
   selectedElements: BoardElement[];
   canEdit: boolean;
+  /** False if the selection, or a group it belongs to, is locked. */
+  canMove: boolean;
+  canAlign: boolean;
+  onAlign: (mode: AlignMode) => void;
   drawDefaults: DrawDefaults;
   customFonts: MediaAsset[];
   onDrawDefaultsChange: (next: DrawDefaults) => void;
@@ -139,6 +144,9 @@ export const StyleInspectorPanel: React.FC<StyleInspectorPanelProps> = ({
   tool,
   selectedElements,
   canEdit,
+  canMove,
+  canAlign,
+  onAlign,
   drawDefaults,
   customFonts,
   onDrawDefaultsChange,
@@ -297,32 +305,6 @@ export const StyleInspectorPanel: React.FC<StyleInspectorPanelProps> = ({
     }
     return normalizeFontFamilyId(
       selected ? selected.fontFamily : drawDefaults.fontFamily
-    );
-  };
-
-  const alignSelection = (
-    mode: "left" | "cx" | "right" | "top" | "cy" | "bottom"
-  ) => {
-    if (!canEdit || selectedElements.length < 2) return;
-    const minX = Math.min(...selectedElements.map((e) => e.x));
-    const maxX = Math.max(...selectedElements.map((e) => e.x + e.width));
-    const minY = Math.min(...selectedElements.map((e) => e.y));
-    const maxY = Math.max(...selectedElements.map((e) => e.y + e.height));
-    const midX = (minX + maxX) / 2;
-    const midY = (minY + maxY) / 2;
-
-    onBatchPatch(
-      selectedElements.map((el) => {
-        if (mode === "left") return { elementId: el.id, patch: { x: Math.round(minX) } };
-        if (mode === "right")
-          return { elementId: el.id, patch: { x: Math.round(maxX - el.width) } };
-        if (mode === "cx")
-          return { elementId: el.id, patch: { x: Math.round(midX - el.width / 2) } };
-        if (mode === "top") return { elementId: el.id, patch: { y: Math.round(minY) } };
-        if (mode === "bottom")
-          return { elementId: el.id, patch: { y: Math.round(maxY - el.height) } };
-        return { elementId: el.id, patch: { y: Math.round(midY - el.height / 2) } };
-      })
     );
   };
 
@@ -622,10 +604,11 @@ export const StyleInspectorPanel: React.FC<StyleInspectorPanelProps> = ({
                         <button
                           key={mode}
                           type="button"
-                          onClick={() => alignSelection(mode)}
+                          disabled={!canAlign}
+                          onClick={() => onAlign(mode)}
                           title={title}
                           aria-label={title}
-                          className="py-1.5 rounded-lg bg-studio-950 hover:bg-studio-800 border border-white/[0.08] text-zinc-300 hover:text-white flex items-center justify-center transition-colors"
+                          className="disabled:opacity-35 disabled:pointer-events-none py-1.5 rounded-lg bg-studio-950 hover:bg-studio-800 border border-white/[0.08] text-zinc-300 hover:text-white flex items-center justify-center transition-colors"
                         >
                           <Icon className="w-3.5 h-3.5" />
                         </button>
@@ -1511,20 +1494,20 @@ export const StyleInspectorPanel: React.FC<StyleInspectorPanelProps> = ({
                 <div className="grid grid-cols-2 gap-2">
                   <CustomNumberInput
                     label="X"
-                    disabled={!canEdit}
+                    disabled={!canMove}
                     value={selected.x}
                     onChange={(v) => onPatchElement(selected.id, { x: v })}
                   />
                   <CustomNumberInput
                     label="Y"
-                    disabled={!canEdit}
+                    disabled={!canMove}
                     value={selected.y}
                     onChange={(v) => onPatchElement(selected.id, { y: v })}
                   />
                   <CustomNumberInput
                     label="W"
                     min={10}
-                    disabled={!canEdit}
+                    disabled={!canMove}
                     value={selected.width}
                     onChange={(v) =>
                       onPatchElement(selected.id, { width: Math.max(10, v) })
@@ -1533,7 +1516,7 @@ export const StyleInspectorPanel: React.FC<StyleInspectorPanelProps> = ({
                   <CustomNumberInput
                     label="H"
                     min={10}
-                    disabled={!canEdit}
+                    disabled={!canMove}
                     value={selected.height}
                     onChange={(v) =>
                       onPatchElement(selected.id, { height: Math.max(10, v) })
@@ -1543,7 +1526,7 @@ export const StyleInspectorPanel: React.FC<StyleInspectorPanelProps> = ({
 
                 <CustomSlider
                   label="Rotación"
-                  disabled={!canEdit}
+                  disabled={!canMove}
                   min={-180}
                   max={180}
                   unit="°"
@@ -1553,7 +1536,7 @@ export const StyleInspectorPanel: React.FC<StyleInspectorPanelProps> = ({
                   }
                 />
 
-                {canEdit && (
+                {canMove && (
                   <div className="grid grid-cols-2 gap-1.5 pt-1">
                     <button
                       type="button"

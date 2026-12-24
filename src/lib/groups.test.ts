@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { BoardElement } from "@/types/board";
 import {
+  alignElements,
   duplicateElements,
   expandToGroups,
   getGroups,
@@ -12,6 +13,7 @@ import {
   selectedGroupId,
   selectOnClick,
   stepLayer,
+  strokeFragments,
   ungroupElements,
   visibilityPatches,
 } from "./groups.ts";
@@ -158,4 +160,60 @@ test("ocultar afecta a todos; mostrar, solo si estaban todos ocultos", () => {
   assert.deepEqual(values(), [false, false]);
   elements[1].visible = false;
   assert.deepEqual(values(), [true, true]);
+});
+
+test("alinear mueve cada grupo como una pieza y deja quieto lo bloqueado", () => {
+  const scene = (locked: boolean) => [
+    el("a", { x: 100, zIndex: 1, groupId: "g", locked }),
+    el("b", { x: 130.25, zIndex: 2, groupId: "g" }),
+    el("logo", { x: 20, zIndex: 3 }),
+  ];
+  const all = ["a", "b", "logo"];
+  assert.deepEqual(alignElements(scene(false), all, "left"), [
+    { elementId: "a", patch: { x: 20 } },
+    { elementId: "b", patch: { x: 50.25 } },
+  ]);
+  assert.deepEqual(alignElements(scene(true), all, "left"), []);
+  assert.deepEqual(alignElements(scene(true), all, "right"), [
+    { elementId: "logo", patch: { x: 130.25 } },
+  ]);
+  // A whole group on its own has nothing to align with; part of one does
+  assert.deepEqual(alignElements(scene(false), ["a", "b"], "left"), []);
+  const three = [...scene(false), el("c", { x: 0, zIndex: 4, groupId: "g" })];
+  assert.deepEqual(alignElements(three, ["a", "b"], "left"), [
+    { elementId: "b", patch: { x: 100 } },
+  ]);
+});
+
+test("los trozos de un trazo borrado siguen en su sitio de las capas", () => {
+  const runs = [0, 50].map((x) => [
+    { x, y: 0, p: 0.5 },
+    { x: x + 20, y: 10, p: 0.5 },
+  ]);
+  let n = 0;
+  const erase = (elements: BoardElement[]) => {
+    const stroke = elements.find((e) => e.id === "trazo")!;
+    return [
+      ...elements.filter((e) => e !== stroke),
+      ...strokeFragments(stroke, runs, elements, () => `t${++n}`),
+    ];
+  };
+
+  const grouped = erase(board("g:fondo", "g:trazo", "logo", "otra"));
+  assert.deepEqual(getGroups(grouped).get("g")?.map((e) => e.id), ["t2", "t1", "fondo"]);
+  assert.equal(order(stepLayer(grouped, "otra", "down")), "fondo t1 t2 otra logo");
+
+  // The id left over from a group that no longer exists doesn't make a new one
+  const leftover = erase(board("g:trazo", "logo"));
+  assert.equal(getGroups(leftover).size, 0);
+});
+
+test("con la misma altura se conserva quién se ve encima", () => {
+  const tied = [
+    el("abajo", { zIndex: 1 }),
+    el("encima", { zIndex: 1 }),
+    el("x", { zIndex: 2 }),
+    el("y", { zIndex: 3 }),
+  ];
+  assert.equal(order(groupElements(tied, ["x", "y"], "g")), "abajo encima x y");
 });

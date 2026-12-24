@@ -24,7 +24,7 @@ export const SCALED_FIELDS: Array<keyof BoardElement> = [
   "textPaddingScale",
 ];
 
-const round = (value: number) => Math.round(value * 100) / 100;
+export const roundCents = (value: number) => Math.round(value * 100) / 100;
 
 /** Sizes that grow with the element, with the values StageElement draws when they are missing. */
 function drawnSizes(el: BoardElement): Partial<BoardElement> {
@@ -90,14 +90,14 @@ export function scaleElements(
     const height = el.height * scale;
     const sizes = Object.entries(drawnSizes(el))
       .filter(([, value]) => value !== undefined)
-      .map(([key, value]) => [key, round((value as number) * scale)]);
+      .map(([key, value]) => [key, roundCents((value as number) * scale)]);
     return {
       elementId: el.id,
       patch: {
-        x: round(cx - width / 2),
-        y: round(cy - height / 2),
-        width: round(width),
-        height: round(height),
+        x: roundCents(cx - width / 2),
+        y: roundCents(cy - height / 2),
+        width: roundCents(width),
+        height: roundCents(height),
         ...Object.fromEntries(sizes),
       },
     };
@@ -118,9 +118,9 @@ export function rotateElements(
     return {
       elementId: el.id,
       patch: {
-        x: round(bounds.cx + dx * cos - dy * sin - el.width / 2),
-        y: round(bounds.cy + dx * sin + dy * cos - el.height / 2),
-        rotation: round((el.rotation ?? 0) + degrees),
+        x: roundCents(bounds.cx + dx * cos - dy * sin - el.width / 2),
+        y: roundCents(bounds.cy + dx * sin + dy * cos - el.height / 2),
+        rotation: roundCents((el.rotation ?? 0) + degrees),
       },
     };
   });

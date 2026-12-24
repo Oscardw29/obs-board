@@ -40,6 +40,8 @@ import {
   type WorldRect,
 } from "@/lib/geometry";
 import {
+  alignElements,
+  alignPieces,
   duplicateElements,
   expandToGroups,
   getLockedIds,
@@ -48,6 +50,7 @@ import {
   selectedGroupId,
   selectOnClick,
   stepLayer,
+  strokeFragments,
   ungroupElements,
   visibilityPatches,
 } from "@/lib/groups";
@@ -60,6 +63,7 @@ import {
 import { BoardSyncQueue } from "@/lib/sync-queue";
 import {
   rotateElements,
+  roundCents,
   SCALED_FIELDS,
   scaleElements,
   scaleFromCorner,
@@ -216,9 +220,6 @@ type InteractionState =
       hitIds: Set<string>;
     };
 
-/** Values of `fields` when a gesture starts, to save, undo or cancel it later. */
-const roundCents = (value: number) => Math.round(value * 100) / 100;
-
 /** The element drawn at a point of the screen, looking through the selection frame. */
 function getElementIdAt(clientX: number, clientY: number): string | null {
   const top = document
@@ -229,6 +230,7 @@ function getElementIdAt(clientX: number, clientY: number): string | null {
   );
 }
 
+/** Values of `fields` when a gesture starts, to save, undo or cancel it later. */
 function captureFields(
   elements: BoardElement[],
   ids: string[],
@@ -2660,7 +2662,6 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
         const toDelete: string[] = [];
         const fragmentsToCreate: BoardElement[] = [];
         let workingEls = [...elementsRef.current];
-        let nextZ = getNextZIndex(workingEls);
 
         for (const el of elementsRef.current) {
           if (el.locked) continue;
@@ -2668,26 +2669,14 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
             const split = splitFreehandStrokeByEraser(el, inter.trail, radius);
             if (!split.hit) continue;
             toDelete.push(el.id);
-            for (const run of split.survivingWorldRuns) {
-              const norm = normalizeStrokePoints(run);
-              const frag: BoardElement = {
-                ...el,
-                id: `el_${nanoid(12)}`,
-                name: getNextElementName("freehand", workingEls),
-                x: norm.x,
-                y: norm.y,
-                width: norm.width,
-                height: norm.height,
-                viewBoxWidth: norm.width,
-                viewBoxHeight: norm.height,
-                points: norm.points,
-                rotation: 0,
-                zIndex: nextZ++,
-                updatedAt: Date.now(),
-              };
-              fragmentsToCreate.push(frag);
-              workingEls.push(frag);
-            }
+            const fragments = strokeFragments(
+              el,
+              split.survivingWorldRuns,
+              workingEls,
+              () => `el_${nanoid(12)}`
+            );
+            fragmentsToCreate.push(...fragments);
+            workingEls.push(...fragments);
           } else if (inter.hitIds.has(el.id)) {
             toDelete.push(el.id);
           }
@@ -4340,6 +4329,16 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
             tool={tool}
             selectedElements={selectedElements}
             canEdit={canEdit}
+            canMove={
+              canEdit && selectedElements.every((el) => !lockedIds.has(el.id))
+            }
+            canAlign={
+              selectedIds.length > 1 &&
+              alignPieces(elements, selectedIds).length > 1
+            }
+            onAlign={(mode) =>
+              handleBatchPatch(alignElements(elements, selectedIds, mode))
+            }
             drawDefaults={drawDefaults}
             customFonts={customFonts}
             onDrawDefaultsChange={setDrawDefaults}
