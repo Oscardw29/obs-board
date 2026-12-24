@@ -160,7 +160,7 @@ export function computeMoveSnap(params: {
 }
 
 export function computeResizeSnap(params: {
-  elementId: string;
+  excludeIds: string[];
   handle: "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w";
   box: { x: number; y: number; width: number; height: number };
   allElements: BoardElement[];
@@ -168,11 +168,11 @@ export function computeResizeSnap(params: {
   keepAspect: boolean;
   includeGuides?: boolean;
 }): { x: number; y: number; width: number; height: number; guides: SnapGuide[] } {
-  const { elementId, handle, box, allElements, zoom, keepAspect, includeGuides = false } =
+  const { handle, box, allElements, zoom, keepAspect, includeGuides = false } =
     params;
 
   const threshold = getSnapThreshold(zoom);
-  const excludeIds = new Set([elementId]);
+  const excludeIds = new Set(params.excludeIds);
   const { xCandidates, yCandidates } = buildCandidates(
     allElements,
     excludeIds,

@@ -2873,7 +2873,7 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
 
       if (snapEnabled && !e.altKey) {
         const snapped = computeResizeSnap({
-          elementId: inter.elementId,
+          excludeIds: [inter.elementId],
           handle,
           box: { x, y, width, height },
           allElements: elementsRef.current,

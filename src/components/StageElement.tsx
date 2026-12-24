@@ -149,6 +149,7 @@ const StageElementInner: React.FC<StageElementProps> = ({
   const strokeColor = element.strokeColor ?? "#ffffff";
   const fillColor = element.fillColor ?? "transparent";
   const strokeWidth = element.strokeWidth ?? 4;
+  const textPadding = element.textPaddingScale ?? 1;
   const hitStrokeWidth = Math.max(22 / Math.max(0.2, zoom), strokeWidth * 2.2);
   const dashArray = getStrokeDashArray(element.strokeStyle, strokeWidth);
 
@@ -539,8 +540,8 @@ const StageElementInner: React.FC<StageElementProps> = ({
                   : 0,
               padding:
                 element.textBgColor && element.textBgColor !== "transparent"
-                  ? "10px 16px"
-                  : "4px 6px",
+                  ? `${10 * textPadding}px ${16 * textPadding}px`
+                  : `${4 * textPadding}px ${6 * textPadding}px`,
               fontSize: element.fontSize ?? 36,
               fontWeight: element.fontWeight ?? "bold",
               fontStyle: element.fontStyle ?? "normal",
