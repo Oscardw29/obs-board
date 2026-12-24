@@ -713,12 +713,11 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
   };
 
   const broadcastLivePatches = useCallback(
-    (patches: ElementPatchEntry[]) => {
-      realtimeRef.current?.sendEphemeral({
-        type: "elements:batchPatch",
-        senderId: clientId,
-        patches,
-      });
+    (patches: ElementPatchEntry[], opts?: { afterPending?: boolean }) => {
+      realtimeRef.current?.sendEphemeral(
+        { type: "elements:batchPatch", senderId: clientId, patches },
+        opts
+      );
     },
     [clientId]
   );
@@ -741,7 +740,7 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
 
     if ("before" in inter && (inter.kind !== "move" || inter.moved)) {
       revertFields(inter.before);
-      broadcastLivePatches(inter.before);
+      broadcastLivePatches(inter.before, { afterPending: true });
     }
 
     interactionRef.current = { kind: "none" };
@@ -2570,7 +2569,7 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
     (before: ElementPatchEntry[]) => {
       // Back where it started: nothing to save, but others may have seen it move
       if (before.length > 0 && !commitFields(before)) {
-        broadcastLivePatches(before);
+        broadcastLivePatches(before, { afterPending: true });
       }
     },
     [broadcastLivePatches, commitFields]

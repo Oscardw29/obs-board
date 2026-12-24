@@ -4,7 +4,11 @@ import type { OnlineMember, RealtimeEvent } from "@/types/board";
 import { getSupabaseBrowserClient } from "./supabase/client";
 
 export interface RealtimeConnection {
-  sendEphemeral: (event: RealtimeEvent) => void;
+  /** `afterPending`: wait for the messages on their way, so an older one can't win. */
+  sendEphemeral: (
+    event: RealtimeEvent,
+    opts?: { afterPending?: boolean }
+  ) => void;
   sendPersistedBroadcast: (event: RealtimeEvent) => void;
   updatePresence: (patch: Partial<OnlineMember>) => void;
   /** Resolves when live messages already sent can no longer arrive after a saved change. */
@@ -154,13 +158,17 @@ export function connectBoardRealtime(options: {
   const inFlight = new Set<Promise<unknown>>();
 
   return {
-    sendEphemeral: (event: RealtimeEvent) => {
+    sendEphemeral: (event, opts) => {
       if (obsToken) return;
-      const request = fetch(`/api/boards/${encodeURIComponent(boardId)}/stream`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(event),
-      })
+      const send = () =>
+        fetch(`/api/boards/${encodeURIComponent(boardId)}/stream`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(event),
+        });
+      const request: Promise<unknown> = (
+        opts?.afterPending ? Promise.all(inFlight).then(send) : send()
+      )
         .catch(() => {})
         .finally(() => inFlight.delete(request));
       inFlight.add(request);
