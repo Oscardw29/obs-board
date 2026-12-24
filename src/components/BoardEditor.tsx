@@ -3701,7 +3701,10 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
             }}
             onPatchElement={(id, patch) => handlePatchElement(id, patch)}
             onDeleteElements={handleDeleteElements}
-            onDuplicateElement={(id) => handleDuplicateElements([id])}
+            onBatchPatch={handleBatchPatch}
+            onDuplicateElements={handleDuplicateElements}
+            onGroup={handleGroup}
+            onUngroup={handleUngroup}
             onMoveLayer={handleMoveLayer}
             onReorderLayer={handleReorderLayer}
             onTriggerVideo={handleTriggerVideo}

@@ -2,7 +2,7 @@
 
 import React, { useState } from "react";
 import { FolderKanban, Layers } from "lucide-react";
-import type { BoardElement, MediaAsset, MediaFolder } from "@/types/board";
+import type { BoardElement, ElementPatchEntry, MediaAsset, MediaFolder } from "@/types/board";
 import type { AudioControlUpdate } from "./AudioElementNode";
 import { LayersPanel } from "./LayersPanel";
 import { MediaLibraryPanel } from "./MediaLibraryPanel";
@@ -17,9 +17,12 @@ interface LeftDockPanelProps {
   onSelectElements: (ids: string[]) => void;
   onPatchElement: (id: string, patch: Partial<BoardElement>) => void;
   onDeleteElements: (ids: string[]) => void;
-  onDuplicateElement: (id: string) => void;
-  onMoveLayer: (id: string, direction: "up" | "down") => void;
-  onReorderLayer: (draggedId: string, targetId: string) => void;
+  onBatchPatch: (patches: ElementPatchEntry[]) => void;
+  onDuplicateElements: (ids: string[]) => void;
+  onGroup: () => void;
+  onUngroup: () => void;
+  onMoveLayer: (key: string, direction: "up" | "down") => void;
+  onReorderLayer: (draggedKey: string, targetKey: string) => void;
   onTriggerVideo: (
     id: string,
     opts?: { playing?: boolean; visible?: boolean; restart?: boolean }
@@ -102,7 +105,10 @@ export const LeftDockPanel: React.FC<LeftDockPanelProps> = (props) => {
           onSelectElements={props.onSelectElements}
           onPatchElement={props.onPatchElement}
           onDeleteElements={props.onDeleteElements}
-          onDuplicateElement={props.onDuplicateElement}
+          onBatchPatch={props.onBatchPatch}
+          onDuplicateElements={props.onDuplicateElements}
+          onGroup={props.onGroup}
+          onUngroup={props.onUngroup}
           onMoveLayer={props.onMoveLayer}
           onReorderLayer={props.onReorderLayer}
           onTriggerVideo={props.onTriggerVideo}
