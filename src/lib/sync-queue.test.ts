@@ -198,10 +198,3 @@ test("al cerrar reenvía lo que está en vuelo y lo pendiente", async () => {
   );
   await queue.whenIdle(1000);
 });
-
-test("version sube con cada cambio", () => {
-  const { queue, patch } = setup();
-  const before = queue.version;
-  patch("a", { x: 1 });
-  assert.equal(queue.version, before + 1);
-});

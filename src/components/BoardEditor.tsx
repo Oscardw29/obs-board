@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { nanoid } from "nanoid";
 import {
   ArrowLeft,
@@ -259,6 +260,8 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
     "connecting" | "connected" | "disconnected"
   >("connecting");
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [leaving, setLeaving] = useState(false);
+  const router = useRouter();
 
   // Magnet Snap (enabled by default!) & Board Guides
   const [snapEnabled, setSnapEnabled] = useState(true);
@@ -558,6 +561,7 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
       ) {
         return;
       }
+      const elementsAtStart = elementsRef.current;
       try {
         const hashParam =
           !force && lastHashRef.current
@@ -580,18 +584,19 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
           members?: typeof members;
           board?: BoardDetail;
         };
-        if (data.hash) lastHashRef.current = data.hash;
         if (data.myRole) setMyRole(data.myRole);
         if (typeof data.myPaused === "boolean") setMyPaused(data.myPaused);
         if (data.members) setMembers(data.members);
         if (
           !data.unchanged &&
           data.board &&
-          (force ||
-            (interactionRef.current.kind === "none" &&
-              editingTextIdRef.current === null &&
-              !syncQueueRef.current?.hasPendingWork()))
+          interactionRef.current.kind === "none" &&
+          editingTextIdRef.current === null &&
+          !syncQueueRef.current?.hasPendingWork() &&
+          // Anything that changed during the download is newer than the download
+          elementsRef.current === elementsAtStart
         ) {
+          if (data.hash) lastHashRef.current = data.hash;
           applyElements(data.board.elements);
           setMembers(data.board.members);
           setMyRole(data.board.myRole);
@@ -614,7 +619,11 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
     const q = new BoardSyncQueue({
       boardId: initialBoard.id,
       onError: setSaveError,
-      onRejected: () => void resyncBoardSnapshot(true),
+      onRejected: () => {
+        // If this reload has to be discarded, the next periodic one repeats it
+        lastHashRef.current = "";
+        void resyncBoardSnapshot(true);
+      },
       beforeSend: async () => realtimeRef.current?.settled(),
     });
     syncQueueRef.current = q;
@@ -623,6 +632,32 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
       syncQueueRef.current = null;
     };
   }, [initialBoard.id, resyncBoardSnapshot]);
+
+  // Closing or reloading the tab with unsaved changes
+  useEffect(() => {
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (syncQueueRef.current?.hasPendingWork()) e.preventDefault();
+    };
+    const onPageHide = () => syncQueueRef.current?.sendRemainingOnUnload();
+    window.addEventListener("beforeunload", onBeforeUnload);
+    window.addEventListener("pagehide", onPageHide);
+    return () => {
+      window.removeEventListener("beforeunload", onBeforeUnload);
+      window.removeEventListener("pagehide", onPageHide);
+    };
+  }, []);
+
+  const handleBackClick = async (e: React.MouseEvent) => {
+    const queue = syncQueueRef.current;
+    if (e.ctrlKey || e.metaKey || e.shiftKey || !queue?.hasPendingWork()) {
+      return;
+    }
+    e.preventDefault();
+    if (leaving) return;
+    setLeaving(true);
+    await queue.whenIdle(2000);
+    router.push("/");
+  };
 
   const broadcastLivePatches = useCallback(
     (patches: ElementPatchEntry[]) => {
@@ -3263,11 +3298,12 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
         <div className="flex items-center gap-2 min-w-0">
           <Link
             href="/"
+            onClick={handleBackClick}
             title="Volver a mis tableros"
-            aria-label="Volver a mis tableros"
-            className="p-2 rounded-xl bg-studio-850 hover:bg-studio-800 border border-white/[0.08] text-zinc-300 hover:text-white transition-colors shrink-0"
+            aria-label={leaving ? "Guardando…" : "Volver a mis tableros"}
+            className="p-2 rounded-xl bg-studio-850 hover:bg-studio-800 border border-white/[0.08] text-zinc-300 hover:text-white text-xs transition-colors shrink-0"
           >
-            <ArrowLeft className="w-4 h-4" />
+            {leaving ? "Guardando…" : <ArrowLeft className="w-4 h-4" />}
           </Link>
 
           <button

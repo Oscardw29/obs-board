@@ -45,7 +45,6 @@ function mergeActions(
 
 /** Sends board changes one at a time, in order, keeping each one until the server answers. */
 export class BoardSyncQueue {
-  version = 0;
   private queue: QueuedBoardAction[] = [];
   private inFlight: QueuedBoardAction | null = null;
   private delayTimer: ReturnType<typeof setTimeout> | null = null;
@@ -73,7 +72,6 @@ export class BoardSyncQueue {
   }
 
   enqueue(action: QueuedBoardAction, opts?: { delayMs?: number }): void {
-    this.version++;
     const last = this.queue[this.queue.length - 1];
     const merged = last ? mergeActions(last, action) : null;
     if (merged) this.queue[this.queue.length - 1] = merged;
