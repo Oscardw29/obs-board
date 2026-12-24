@@ -9,47 +9,6 @@ import type {
   StylePreset,
 } from "@/types/board";
 
-export const ENTRANCE_ANIMATIONS: Array<{
-  id: EntranceAnimation;
-  label: string;
-}> = [
-  { id: "none", label: "Sin entrada" },
-  { id: "fadeIn", label: "Desvanecer" },
-  { id: "popIn", label: "Pop elástico" },
-  { id: "slideUp", label: "Deslizar arriba" },
-  { id: "slideDown", label: "Deslizar abajo" },
-  { id: "slideLeft", label: "Desde derecha" },
-  { id: "slideRight", label: "Desde izquierda" },
-  { id: "zoomBounce", label: "Zoom rebote" },
-  { id: "spinIn", label: "Giro suave" },
-  { id: "blurIn", label: "Enfoque" },
-  { id: "flipIn", label: "Volteo 3D" },
-];
-
-export const LOOP_ANIMATIONS: Array<{ id: LoopAnimation; label: string }> = [
-  { id: "none", label: "Sin bucle" },
-  { id: "float", label: "Flotar" },
-  { id: "pulse", label: "Pulso" },
-  { id: "glowPulse", label: "Resplandor" },
-  { id: "wiggle", label: "Oscilar" },
-  { id: "spinSlow", label: "Rotación continua" },
-  { id: "bounce", label: "Rebote" },
-  { id: "shake", label: "Vibrar" },
-  { id: "heartbeat", label: "Latido" },
-  { id: "rainbowHue", label: "Ciclo cromático" },
-];
-
-export const EXIT_ANIMATIONS: Array<{ id: ExitAnimation; label: string }> = [
-  { id: "none", label: "Sin salida" },
-  { id: "fadeOut", label: "Desvanecer" },
-  { id: "popOut", label: "Encoger" },
-  { id: "slideUpOut", label: "Salir arriba" },
-  { id: "slideDownOut", label: "Salir abajo" },
-  { id: "slideLeftOut", label: "Salir izquierda" },
-  { id: "slideRightOut", label: "Salir derecha" },
-  { id: "blurOut", label: "Desenfoque" },
-];
-
 export const EASING_OPTIONS: Array<{ id: AnimationEasing; label: string }> = [
   { id: "cubic-bezier(0.23, 1, 0.32, 1)", label: "Suave Pro" },
   { id: "cubic-bezier(0.34, 1.56, 0.64, 1)", label: "Rebote" },

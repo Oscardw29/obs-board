@@ -38,10 +38,6 @@ import {
 } from "lucide-react";
 import {
   BUILT_IN_PRESETS,
-  EASING_OPTIONS,
-  ENTRANCE_ANIMATIONS,
-  EXIT_ANIMATIONS,
-  LOOP_ANIMATIONS,
 } from "@/lib/animations";
 import { uploadMediaFile } from "@/lib/client-media-upload";
 import {
@@ -52,14 +48,9 @@ import {
 import {
   STAGE_HEIGHT,
   STAGE_WIDTH,
-  type AnimationEasing,
   type BoardElement,
   type BrushType,
-  type ElementAnimationConfig,
-  type EntranceAnimation,
   type EraserMode,
-  type ExitAnimation,
-  type LoopAnimation,
   type MediaAsset,
   type StrokeStyle,
   type StylePreset,
@@ -67,6 +58,7 @@ import {
   type ToolType,
 } from "@/types/board";
 import type { AlignMode } from "@/lib/groups";
+import { AnimationPanel, type AnimationPanelProps } from "./AnimationPanel";
 import {
   formatAudioTime,
   getLiveAudioTime,
@@ -99,7 +91,11 @@ export interface DrawDefaults {
   eraserSize: number;
 }
 
-interface StyleInspectorPanelProps {
+interface StyleInspectorPanelProps
+  extends Pick<
+    AnimationPanelProps,
+    "animationGroup" | "onGroup" | "onPreviewExit"
+  > {
   boardId: string;
   tool: ToolType;
   selectedElements: BoardElement[];
@@ -147,6 +143,9 @@ export const StyleInspectorPanel: React.FC<StyleInspectorPanelProps> = ({
   canMove,
   canAlign,
   onAlign,
+  animationGroup,
+  onGroup,
+  onPreviewExit,
   drawDefaults,
   customFonts,
   onDrawDefaultsChange,
@@ -393,17 +392,6 @@ export const StyleInspectorPanel: React.FC<StyleInspectorPanelProps> = ({
     } catch {
       // ignore
     }
-  };
-
-  const updateAnimationConfig = (patch: Partial<ElementAnimationConfig>) => {
-    if (!selected || !canEdit) return;
-    const current = selected.animation ?? {};
-    onPatchElement(selected.id, {
-      animation: {
-        ...current,
-        ...patch,
-      },
-    });
   };
 
   const tabIndex = tab === "style" ? 0 : tab === "animation" ? 1 : 2;
@@ -1577,164 +1565,14 @@ export const StyleInspectorPanel: React.FC<StyleInspectorPanelProps> = ({
       {/* ANIMATION TAB */}
       {tab === "animation" && (
         <div className="flex-1 overflow-y-auto p-3.5 space-y-4 text-xs animate-panel-enter">
-          {!selected ? (
-            <div className="py-12 text-center space-y-2 text-zinc-500">
-              <Sparkles className="w-7 h-7 mx-auto text-sky-400/60" />
-              <p className="text-xs font-medium text-zinc-300">
-                Selecciona un elemento
-              </p>
-              <p className="text-[11px] leading-relaxed">
-                Configura animaciones de entrada, bucle continuo y salida en
-                OBS para cualquier texto, forma, imagen, documento o clip.
-              </p>
-            </div>
-          ) : (
-            <div className="space-y-4">
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] font-semibold text-zinc-200 truncate">
-                  {selected.name}
-                </span>
-                {canEdit && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      updateAnimationConfig({ triggerKey: Date.now() })
-                    }
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-semibold transition-colors"
-                  >
-                    <Play className="w-3 h-3" />
-                    <span>Probar</span>
-                  </button>
-                )}
-              </div>
-
-              <div className="space-y-2 rounded-xl bg-studio-950/75 border border-white/[0.07] p-3">
-                <span className="text-[10px] uppercase tracking-wider font-semibold text-sky-300">
-                  Animación de Entrada
-                </span>
-                <CustomSelect
-                  disabled={!canEdit}
-                  value={selected.animation?.entrance ?? "none"}
-                  onChange={(val) =>
-                    updateAnimationConfig({
-                      entrance: val as EntranceAnimation,
-                      triggerKey: Date.now(),
-                    })
-                  }
-                  options={ENTRANCE_ANIMATIONS.map((a) => ({
-                    value: a.id,
-                    label: a.label,
-                  }))}
-                />
-                <CustomSlider
-                  label="Duración"
-                  disabled={!canEdit}
-                  min={150}
-                  max={2000}
-                  step={50}
-                  unit="ms"
-                  value={selected.animation?.entranceDurationMs ?? 450}
-                  onChange={(v) =>
-                    updateAnimationConfig({ entranceDurationMs: v })
-                  }
-                />
-                <CustomSlider
-                  label="Retraso"
-                  disabled={!canEdit}
-                  min={0}
-                  max={2000}
-                  step={50}
-                  unit="ms"
-                  value={selected.animation?.entranceDelayMs ?? 0}
-                  onChange={(v) =>
-                    updateAnimationConfig({ entranceDelayMs: v })
-                  }
-                />
-                <CustomSelect
-                  disabled={!canEdit}
-                  value={
-                    selected.animation?.entranceEasing ??
-                    "cubic-bezier(0.23, 1, 0.32, 1)"
-                  }
-                  onChange={(val) =>
-                    updateAnimationConfig({
-                      entranceEasing: val as AnimationEasing,
-                      triggerKey: Date.now(),
-                    })
-                  }
-                  options={EASING_OPTIONS.map((e) => ({
-                    value: e.id,
-                    label: e.label,
-                  }))}
-                />
-              </div>
-
-              <div className="space-y-2 rounded-xl bg-studio-950/75 border border-white/[0.07] p-3">
-                <span className="text-[10px] uppercase tracking-wider font-semibold text-emerald-300">
-                  Animación en Bucle
-                </span>
-                <CustomSelect
-                  disabled={!canEdit}
-                  value={selected.animation?.loop ?? "none"}
-                  onChange={(val) =>
-                    updateAnimationConfig({ loop: val as LoopAnimation })
-                  }
-                  options={LOOP_ANIMATIONS.map((a) => ({
-                    value: a.id,
-                    label: a.label,
-                  }))}
-                />
-                <CustomSlider
-                  label="Ciclo bucle"
-                  disabled={!canEdit}
-                  min={500}
-                  max={6000}
-                  step={100}
-                  unit="ms"
-                  value={selected.animation?.loopDurationMs ?? 2400}
-                  onChange={(v) => updateAnimationConfig({ loopDurationMs: v })}
-                />
-              </div>
-
-              <div className="space-y-2 rounded-xl bg-studio-950/75 border border-white/[0.07] p-3">
-                <span className="text-[10px] uppercase tracking-wider font-semibold text-amber-300">
-                  Animación de Salida (al ocultar en OBS)
-                </span>
-                <CustomSelect
-                  disabled={!canEdit}
-                  value={selected.animation?.exit ?? "none"}
-                  onChange={(val) =>
-                    updateAnimationConfig({ exit: val as ExitAnimation })
-                  }
-                  options={EXIT_ANIMATIONS.map((a) => ({
-                    value: a.id,
-                    label: a.label,
-                  }))}
-                />
-                <CustomSlider
-                  label="Duración salida"
-                  disabled={!canEdit}
-                  min={150}
-                  max={1500}
-                  step={50}
-                  unit="ms"
-                  value={selected.animation?.exitDurationMs ?? 320}
-                  onChange={(v) => updateAnimationConfig({ exitDurationMs: v })}
-                />
-              </div>
-
-              <CustomSlider
-                label="Intensidad de movimiento"
-                disabled={!canEdit}
-                min={0.3}
-                max={2}
-                step={0.1}
-                unit="×"
-                value={selected.animation?.intensity ?? 1}
-                onChange={(v) => updateAnimationConfig({ intensity: v })}
-              />
-            </div>
-          )}
+          <AnimationPanel
+            selectedElements={selectedElements}
+            animationGroup={animationGroup}
+            canEdit={canEdit}
+            onBatchPatch={onBatchPatch}
+            onGroup={onGroup}
+            onPreviewExit={onPreviewExit}
+          />
         </div>
       )}
 

@@ -44,6 +44,7 @@ import {
   alignPieces,
   duplicateElements,
   expandToGroups,
+  getGroups,
   getLockedIds,
   groupElements,
   reorderLayer,
@@ -103,7 +104,7 @@ import { LeftDockPanel } from "./LeftDockPanel";
 import { OnboardingTutorial } from "./OnboardingTutorial";
 import { ShareModal } from "./ShareModal";
 import { StageElement } from "./StageElement";
-import { useGroupStages } from "./useElementAnimation";
+import { useGroupStages, type PreviewExit } from "./useElementAnimation";
 import {
   StyleInspectorPanel,
   type DrawDefaults,
@@ -3388,7 +3389,17 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
     selectedElements.length === 1 ? selectedElements[0] : null;
   const lockedIds = useMemo(() => getLockedIds(elements), [elements]);
   const groupStages = useGroupStages(elements);
-  const isWholeGroup = selectedGroupId(selectedIds, elements) !== null;
+  const wholeGroupId = selectedGroupId(selectedIds, elements);
+  const isWholeGroup = wholeGroupId !== null;
+  const animationGroup = useMemo(() => {
+    const members = wholeGroupId && getGroups(elements).get(wholeGroupId);
+    return members
+      ? { id: wholeGroupId, name: members[0].groupName || "Grupo", members }
+      : null;
+  }, [elements, wholeGroupId]);
+  const [previewExit, setPreviewExit] = useState<
+    (PreviewExit & { id: string }) | null
+  >(null);
   const transformable = useMemo(
     () => selectedElements.filter((el) => !lockedIds.has(el.id)),
     [selectedElements, lockedIds]
@@ -3935,6 +3946,13 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
                     }
                     group={el.groupId ? groupStages.get(el.groupId) : undefined}
                     mode="editor"
+                    previewExit={
+                      previewExit &&
+                      previewExit.id ===
+                        (previewExit.scope === "own" ? el.id : el.groupId)
+                        ? previewExit
+                        : undefined
+                    }
                     zoom={camera.zoom}
                     canEdit={canEdit}
                     isEditingText={editingTextId === el.id}
@@ -4341,6 +4359,11 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
             }
             onAlign={(mode) =>
               handleBatchPatch(alignElements(elements, selectedIds, mode))
+            }
+            animationGroup={animationGroup}
+            onGroup={handleGroup}
+            onPreviewExit={(target) =>
+              setPreviewExit({ ...target, key: Date.now() })
             }
             drawDefaults={drawDefaults}
             customFonts={customFonts}

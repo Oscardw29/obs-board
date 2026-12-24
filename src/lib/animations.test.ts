@@ -11,7 +11,6 @@ import {
   readAnimation,
   readGlow,
   type AnimationPhase,
-  type ReadAnimation,
 } from "./animations.ts";
 
 test("el catálogo tiene lo acordado, sin repetidos", () => {
