@@ -29,7 +29,6 @@ interface StageElementProps {
     durationSec?: number
   ) => void;
   onPointerDown?: (e: React.PointerEvent) => void;
-  onDoubleClick?: (e: React.MouseEvent) => void;
 }
 
 function getStrokeDashArray(
@@ -58,7 +57,6 @@ const StageElementInner: React.FC<StageElementProps> = ({
   onAudioControl,
   onAudioWaveformDecoded,
   onPointerDown,
-  onDoubleClick,
 }) => {
   const prevVisibleRef = useRef(element.visible);
   const [exitingInObs, setExitingInObs] = useState(false);
@@ -234,9 +232,6 @@ const StageElementInner: React.FC<StageElementProps> = ({
       onPointerDown={
         canInteractInEditor && !isVectorHit ? onPointerDown : undefined
       }
-      onDoubleClick={
-        canInteractInEditor && !isVectorHit ? onDoubleClick : undefined
-      }
       data-element-id={element.id}
     >
       {/* Ghost visibility indicator (Editor ONLY) */}
@@ -308,7 +303,6 @@ const StageElementInner: React.FC<StageElementProps> = ({
                 strokeLinejoin="round"
                 style={{ pointerEvents: "stroke", cursor: "move" }}
                 onPointerDown={onPointerDown}
-                onDoubleClick={onDoubleClick}
               />
             )}
 
@@ -387,7 +381,6 @@ const StageElementInner: React.FC<StageElementProps> = ({
                 strokeWidth={hitStrokeWidth}
                 style={{ pointerEvents: "stroke", cursor: "move" }}
                 onPointerDown={onPointerDown}
-                onDoubleClick={onDoubleClick}
               />
             )}
             <rect
@@ -435,7 +428,6 @@ const StageElementInner: React.FC<StageElementProps> = ({
                 strokeWidth={hitStrokeWidth}
                 style={{ pointerEvents: "stroke", cursor: "move" }}
                 onPointerDown={onPointerDown}
-                onDoubleClick={onDoubleClick}
               />
             )}
             <ellipse
@@ -493,7 +485,6 @@ const StageElementInner: React.FC<StageElementProps> = ({
                     strokeLinecap="round"
                     style={{ pointerEvents: "stroke", cursor: "move" }}
                     onPointerDown={onPointerDown}
-                    onDoubleClick={onDoubleClick}
                   />
                 )}
                 <line

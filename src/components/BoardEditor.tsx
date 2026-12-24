@@ -26,7 +26,7 @@ import {
   connectBoardRealtime,
   type RealtimeConnection,
 } from "@/lib/client-realtime";
-import { applyPatch, toWirePatch } from "@/lib/element-changes";
+import { applyOps, applyPatch, toWirePatch } from "@/lib/element-changes";
 import { ensureCustomFontLoaded } from "@/lib/fonts";
 import {
   doRectsIntersect,
@@ -37,6 +37,7 @@ import {
   getNextZIndex,
   normalizeStrokePoints,
   splitFreehandStrokeByEraser,
+  type WorldRect,
 } from "@/lib/geometry";
 import {
   duplicateElements,
@@ -57,6 +58,13 @@ import {
   type SnapGuide,
 } from "@/lib/snap-engine";
 import { BoardSyncQueue } from "@/lib/sync-queue";
+import {
+  rotateElements,
+  SCALED_FIELDS,
+  scaleElements,
+  scaleFromCorner,
+  type Corner,
+} from "@/lib/transform";
 import {
   STAGE_HEIGHT,
   STAGE_WIDTH,
@@ -133,6 +141,8 @@ type InteractionState =
       startStageX: number;
       startStageY: number;
       clickedElementId?: string;
+      /** Started on the selection frame: a plain click reaches what is under it. */
+      onFrame?: { additive: boolean };
       items: Array<{ id: string; origX: number; origY: number }>;
       before: ElementPatchEntry[];
       moved: boolean;
@@ -168,6 +178,24 @@ type InteractionState =
       before: ElementPatchEntry[];
     }
   | {
+      kind: "scale-many";
+      pointerId: number;
+      corner: Corner;
+      startStageX: number;
+      startStageY: number;
+      bounds: WorldRect;
+      origin: BoardElement[];
+      before: ElementPatchEntry[];
+    }
+  | {
+      kind: "rotate-many";
+      pointerId: number;
+      startAngle: number;
+      bounds: WorldRect;
+      origin: BoardElement[];
+      before: ElementPatchEntry[];
+    }
+  | {
       kind: "draw-freehand";
       pointerId: number;
       elementId: string;
@@ -189,6 +217,18 @@ type InteractionState =
     };
 
 /** Values of `fields` when a gesture starts, to save, undo or cancel it later. */
+const roundCents = (value: number) => Math.round(value * 100) / 100;
+
+/** The element drawn at a point of the screen, looking through the selection frame. */
+function getElementIdAt(clientX: number, clientY: number): string | null {
+  const top = document
+    .elementsFromPoint(clientX, clientY)
+    .find((node) => !node.hasAttribute("data-selection-frame"));
+  return (
+    top?.closest("[data-element-id]")?.getAttribute("data-element-id") ?? null
+  );
+}
+
 function captureFields(
   elements: BoardElement[],
   ids: string[],
@@ -250,8 +290,11 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
   const [assets, setAssets] = useState<MediaAsset[]>(initialAssets);
   const [folders, setFolders] = useState<MediaFolder[]>(initialFolders);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
-  /** Hides the group button while the selection is being dragged. */
-  const [gestureActive, setGestureActive] = useState(false);
+  /** Set while the selection is being dragged, with its turned frame if it is rotating. */
+  const [gesture, setGesture] = useState<{
+    bounds?: WorldRect;
+    degrees?: number;
+  } | null>(null);
   const [editingTextId, setEditingTextId] = useState<string | null>(null);
 
   const [tool, setTool] = useState<ToolType>("select");
@@ -702,7 +745,7 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
     }
 
     interactionRef.current = { kind: "none" };
-    setGestureActive(false);
+    setGesture(null);
     draftElementRef.current = null;
     setDraftElement(null);
     setMarqueeBox(null);
@@ -2023,7 +2066,7 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
           .filter((el): el is BoardElement => Boolean(el && !locked.has(el.id)))
           .map((el) => ({
             elementId: el.id,
-            patch: { x: Math.round(el.x + dx), y: Math.round(el.y + dy) },
+            patch: { x: roundCents(el.x + dx), y: roundCents(el.y + dy) },
           }));
         if (patches.length > 0) handleBatchPatch(patches);
         return;
@@ -2471,10 +2514,64 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
     capturePointerSafe(e.pointerId);
   };
 
+  /** Resizes or rotates everything selected, except what is locked, as one piece. */
+  const handleTransformPointerDown = (
+    e: React.PointerEvent,
+    corner: Corner | null
+  ) => {
+    if (!canEdit || e.button !== 0) return;
+    e.stopPropagation();
+    e.preventDefault();
+    const locked = getLockedIds(elementsRef.current);
+    const origin = elementsRef.current.filter(
+      (el) => selectedIdsRef.current.includes(el.id) && !locked.has(el.id)
+    );
+    const bounds = getGroupBounds(origin);
+    if (!bounds) return;
+    const pt = screenToStage(e.clientX, e.clientY);
+    const shared = {
+      pointerId: e.pointerId,
+      bounds,
+      origin,
+      before: captureFields(
+        elementsRef.current,
+        origin.map((el) => el.id),
+        corner ? SCALED_FIELDS : ["x", "y", "rotation"]
+      ),
+    };
+    interactionRef.current = corner
+      ? {
+          kind: "scale-many",
+          corner,
+          startStageX: pt.x,
+          startStageY: pt.y,
+          ...shared,
+        }
+      : {
+          kind: "rotate-many",
+          startAngle: Math.atan2(pt.y - bounds.cy, pt.x - bounds.cx),
+          ...shared,
+        };
+    setGesture(corner ? {} : { bounds, degrees: 0 });
+    capturePointerSafe(e.pointerId);
+  };
+
+  /** Selects a single element, even inside a group, and opens it if it is text. */
+  const handleStageDoubleClick = (e: React.MouseEvent) => {
+    if (tool !== "select" || e.target instanceof HTMLTextAreaElement) return;
+    const id = getElementIdAt(e.clientX, e.clientY);
+    const el = elementsRef.current.find((item) => item.id === id);
+    if (!el) return;
+    setSelectedIds([el.id]);
+    if (el.type === "text" && canEdit && !el.locked) setEditingTextId(el.id);
+  };
+
   const saveGesture = useCallback(
     (before: ElementPatchEntry[]) => {
       // Back where it started: nothing to save, but others may have seen it move
-      if (!commitFields(before)) broadcastLivePatches(before);
+      if (before.length > 0 && !commitFields(before)) {
+        broadcastLivePatches(before);
+      }
     },
     [broadcastLivePatches, commitFields]
   );
@@ -2487,7 +2584,7 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
 
       interactionRef.current = { kind: "none" };
       setActiveSnapGuides([]);
-      setGestureActive(false);
+      setGesture(null);
 
       try {
         if (
@@ -2508,6 +2605,18 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
       if (inter.kind === "move") {
         if (inter.moved) {
           saveGesture(inter.before);
+        } else if (inter.onFrame) {
+          const id = getElementIdAt(inter.startClientX, inter.startClientY);
+          if (id) {
+            setSelectedIds(
+              selectOnClick(
+                selectedIdsRef.current,
+                id,
+                elementsRef.current,
+                inter.onFrame.additive
+              )
+            );
+          }
         } else if (inter.clickedElementId && canEdit) {
           // Direct single click on a text element (without dragging) opens inline text editor!
           const clickedEl = elementsRef.current.find(
@@ -2526,7 +2635,12 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
         return;
       }
 
-      if (inter.kind === "resize" || inter.kind === "rotate") {
+      if (
+        inter.kind === "resize" ||
+        inter.kind === "rotate" ||
+        inter.kind === "scale-many" ||
+        inter.kind === "rotate-many"
+      ) {
         saveGesture(inter.before);
         return;
       }
@@ -2766,7 +2880,7 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
       );
       if (!inter.moved && screenDist > 3) {
         inter.moved = true;
-        setGestureActive(true);
+        setGesture({});
       }
       if (!inter.moved) return;
 
@@ -2796,13 +2910,16 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
         setActiveSnapGuides([]);
       }
 
+      // Rounding each position on its own would shift the elements of a scaled group
+      const together = inter.items.length > 1;
+      const place = (orig: number, delta: number) =>
+        together
+          ? roundCents(orig + Math.round(delta))
+          : Math.round(orig + delta);
       const movedMap = new Map(
         inter.items.map((item) => [
           item.id,
-          {
-            x: Math.round(item.origX + finalDx),
-            y: Math.round(item.origY + finalDy),
-          },
+          { x: place(item.origX, finalDx), y: place(item.origY, finalDy) },
         ])
       );
 
@@ -2946,6 +3063,65 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
           elementId: inter.elementId,
           patch: { rotation: deg },
         });
+      }
+      return;
+    }
+
+    if (inter.kind === "scale-many" || inter.kind === "rotate-many") {
+      const { bounds, origin } = inter;
+      const snapping = snapEnabled && !e.altKey;
+      let patches: ElementPatchEntry[];
+
+      if (inter.kind === "scale-many") {
+        const { corner } = inter;
+        let scale = scaleFromCorner(
+          bounds,
+          corner,
+          pt.x - inter.startStageX,
+          pt.y - inter.startStageY
+        );
+        setActiveSnapGuides([]);
+        // The magnet aligns the side edges: on a narrow selection that would be a big jump
+        if (snapping && bounds.width * 2 >= bounds.height) {
+          const width = bounds.width * scale;
+          const height = bounds.height * scale;
+          const snapped = computeResizeSnap({
+            excludeIds: origin.map((el) => el.id),
+            handle: corner,
+            box: {
+              x: corner.includes("e") ? bounds.left : bounds.right - width,
+              y: corner.includes("s") ? bounds.top : bounds.bottom - height,
+              width,
+              height,
+            },
+            allElements: elementsRef.current,
+            zoom: cameraRef.current.zoom,
+            keepAspect: true,
+            includeGuides: guidesConfig.enabled,
+          });
+          if (snapped.guides.length > 0) {
+            scale = snapped.width / bounds.width;
+            setActiveSnapGuides(snapped.guides);
+          }
+        }
+        patches = scaleElements(origin, bounds, corner, scale);
+      } else {
+        const angle = Math.atan2(pt.y - bounds.cy, pt.x - bounds.cx);
+        const degrees = computeRotateSnap(
+          ((angle - inter.startAngle) * 180) / Math.PI,
+          snapping,
+          e.shiftKey
+        );
+        patches = rotateElements(origin, bounds, degrees);
+        setGesture({ bounds, degrees });
+      }
+
+      applyElements((prev) =>
+        applyOps(prev, { created: [], patches, deletedIds: [] })
+      );
+      if (now - lastLiveBroadcastRef.current > 40) {
+        lastLiveBroadcastRef.current = now;
+        broadcastLivePatches(patches);
       }
       return;
     }
@@ -3223,11 +3399,21 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
     selectedElements.length === 1 ? selectedElements[0] : null;
   const lockedIds = useMemo(() => getLockedIds(elements), [elements]);
   const isWholeGroup = selectedGroupId(selectedIds, elements) !== null;
+  const transformable = useMemo(
+    () => selectedElements.filter((el) => !lockedIds.has(el.id)),
+    [selectedElements, lockedIds]
+  );
+  // The frame wraps what will move; if everything is locked it only shows the selection
   const multiBounds = useMemo(
     () =>
-      selectedElements.length > 1 ? getGroupBounds(selectedElements) : null,
-    [selectedElements]
+      selectedElements.length > 1
+        ? getGroupBounds(
+            transformable.length > 0 ? transformable : selectedElements
+          )
+        : null,
+    [selectedElements, transformable]
   );
+  const frame = gesture?.bounds ?? multiBounds;
 
   const imageAssets = useMemo(
     () => assets.filter((a) => a.kind === "image"),
@@ -3578,6 +3764,7 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
           onPointerUp={(e) => finishInteraction(e.pointerId)}
           onPointerCancel={(e) => finishInteraction(e.pointerId)}
           onPointerLeave={() => setEraserCursorPos(null)}
+          onDoubleClick={handleStageDoubleClick}
           onDragOver={(e) => {
             e.preventDefault();
             e.dataTransfer.dropEffect = "copy";
@@ -3776,14 +3963,6 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
                     onAudioControl={handleControlAudio}
                     onAudioWaveformDecoded={handleAudioWaveformDecoded}
                     onPointerDown={(e) => handleElementPointerDown(e, el)}
-                    onDoubleClick={(e) => {
-                      if (!canEdit || el.locked) return;
-                      if (el.type === "text") {
-                        e.stopPropagation();
-                        setSelectedIds([el.id]);
-                        setEditingTextId(el.id);
-                      }
-                    }}
                   />
                 );
               })}
@@ -3979,17 +4158,18 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
                 )}
 
               {/* Multi-Selection Bounding Frame (draggable group handle) */}
-              {multiBounds && (
+              {multiBounds && frame && (
                 <div
+                  data-selection-frame
                   onPointerDown={(e) => {
-                    if (tool !== "select" || spacePressed || e.button !== 0 || !canEdit)
-                      return;
+                    if (tool !== "select" || spacePressed || e.button !== 0) return;
                     e.stopPropagation();
                     e.preventDefault();
                     const pt = screenToStage(e.clientX, e.clientY);
                     const itemsToMove = elementsRef.current
                       .filter(
                         (item) =>
+                          canEdit &&
                           selectedIdsRef.current.includes(item.id) &&
                           !lockedIds.has(item.id)
                       )
@@ -3998,9 +4178,11 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
                         origX: item.x,
                         origY: item.y,
                       }));
-                    if (itemsToMove.length === 0) return;
                     interactionRef.current = {
                       kind: "move",
+                      onFrame: {
+                        additive: e.shiftKey || e.ctrlKey || e.metaKey,
+                      },
                       pointerId: e.pointerId,
                       startClientX: e.clientX,
                       startClientY: e.clientY,
@@ -4018,14 +4200,57 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
                   }}
                   className="pointer-events-auto cursor-move absolute border-2 border-dashed border-sky-400 bg-sky-500/[0.03]"
                   style={{
-                    left: multiBounds.left,
-                    top: multiBounds.top,
-                    width: multiBounds.width,
-                    height: multiBounds.height,
+                    left: frame.left,
+                    top: frame.top,
+                    width: frame.width,
+                    height: frame.height,
+                    transform: gesture?.degrees
+                      ? `rotate(${gesture.degrees}deg)`
+                      : undefined,
                     borderWidth: Math.max(1.5, 2 / camera.zoom),
                     zIndex: 9998,
                   }}
-                />
+                >
+                  {canEdit && tool === "select" && transformable.length > 0 && (
+                    <>
+                      <div
+                        onPointerDown={(e) => handleTransformPointerDown(e, null)}
+                        title="Rotar (Shift para 15° · Alt desactiva imán)"
+                        className="absolute left-1/2 -translate-x-1/2 rounded-full bg-sky-400 border-2 border-white shadow cursor-grab"
+                        style={{
+                          top: -34 / camera.zoom,
+                          width: 14 / camera.zoom,
+                          height: 14 / camera.zoom,
+                        }}
+                      />
+                      {(
+                        [
+                          ["nw", 0, 0, "nwse-resize"],
+                          ["ne", 100, 0, "nesw-resize"],
+                          ["se", 100, 100, "nwse-resize"],
+                          ["sw", 0, 100, "nesw-resize"],
+                        ] as Array<[Corner, number, number, string]>
+                      ).map(([corner, leftPct, topPct, cursor]) => (
+                        <div
+                          key={corner}
+                          onPointerDown={(e) =>
+                            handleTransformPointerDown(e, corner)
+                          }
+                          title="Cambiar tamaño (Alt desactiva imán)"
+                          className="absolute rounded-sm bg-white border-2 border-sky-500 shadow"
+                          style={{
+                            left: `${leftPct}%`,
+                            top: `${topPct}%`,
+                            width: 12 / camera.zoom,
+                            height: 12 / camera.zoom,
+                            transform: "translate(-50%, -50%)",
+                            cursor,
+                          }}
+                        />
+                      ))}
+                    </>
+                  )}
+                </div>
               )}
 
               {/* Remote Collaborator Cursors (EDITOR ONLY — NEVER IN OBS) */}
@@ -4063,7 +4288,7 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
           </div>
 
           {/* Group button, just below the selection and always inside the visible area */}
-          {multiBounds && canEdit && !gestureActive && tool === "select" && (
+          {multiBounds && canEdit && !gesture && tool === "select" && (
             <button
               type="button"
               onPointerDown={(e) => e.stopPropagation()}
