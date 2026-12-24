@@ -16,6 +16,12 @@ import {
 } from "lucide-react";
 import { BrandLogo } from "@/components/BrandLogo";
 import { LoginSceneBackground } from "@/components/LoginSceneBackground";
+import { getSupabasePublishableKey, getSupabaseUrl } from "@/lib/config";
+import {
+  isGoogleEnabled,
+  loginErrorMessage,
+  type LoginErrorCode,
+} from "@/lib/google-auth";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 
 const REMEMBER_EMAIL_KEY = "oboards_remember_email";
@@ -59,6 +65,12 @@ export default function LoginPage() {
       // ignore
     }
 
+    const errorCode = new URLSearchParams(window.location.search).get("error");
+    if (errorCode !== null) {
+      setError(loginErrorMessage(errorCode));
+      window.history.replaceState(null, "", "/login");
+    }
+
     fetch("/api/auth/me")
       .then((r) => r.json())
       .then(
@@ -74,6 +86,15 @@ export default function LoginPage() {
       )
       .catch(() => {});
   }, [router]);
+
+  // Back from Google's page: the browser can restore this one with the button disabled
+  useEffect(() => {
+    const onPageShow = (e: PageTransitionEvent) => {
+      if (e.persisted) setLoading(false);
+    };
+    window.addEventListener("pageshow", onPageShow);
+    return () => window.removeEventListener("pageshow", onPageShow);
+  }, []);
 
   const pwStrength = useMemo(() => getPasswordStrength(password), [password]);
 
@@ -148,14 +169,33 @@ export default function LoginPage() {
   };
 
   const handleGoogleOAuth = async () => {
+    const fail = (code: LoginErrorCode) => {
+      setError(loginErrorMessage(code));
+      setLoading(false);
+    };
+    setError(null);
+    setInfo(null);
+    setLoading(true);
+
     const supabase = getSupabaseBrowserClient();
-    if (!supabase) return;
-    await supabase.auth.signInWithOAuth({
-      provider: "google",
-      options: {
-        redirectTo: `${window.location.origin}/auth/callback`,
-      },
-    });
+    const url = getSupabaseUrl();
+    const key = getSupabasePublishableKey();
+    if (!supabase || !url || !key) return fail("missing_config");
+    if (!(await isGoogleEnabled(url, key))) return fail("google_disabled");
+
+    try {
+      // On success the browser leaves for Google, so the button stays disabled
+      const { error: startErr } = await supabase.auth.signInWithOAuth({
+        provider: "google",
+        options: {
+          redirectTo: `${window.location.origin}/auth/callback`,
+        },
+      });
+      if (startErr) throw startErr;
+    } catch (err) {
+      console.error("[login] google:", err);
+      fail("google_start");
+    }
   };
 
   const handleForgotPassword = async () => {
@@ -472,8 +512,9 @@ export default function LoginPage() {
             <div className="mt-5 pt-5 border-t border-white/[0.08]">
               <button
                 type="button"
+                disabled={loading}
                 onClick={handleGoogleOAuth}
-                className="w-full py-2.5 px-4 rounded-xl bg-studio-850 hover:bg-studio-800 border border-white/[0.1] text-zinc-100 text-sm font-medium inline-flex items-center justify-center gap-2.5 transition-colors"
+                className="disabled:opacity-60 w-full py-2.5 px-4 rounded-xl bg-studio-850 hover:bg-studio-800 border border-white/[0.1] text-zinc-100 text-sm font-medium inline-flex items-center justify-center gap-2.5 transition-colors"
               >
                 <svg className="w-4 h-4" viewBox="0 0 24 24" aria-hidden="true">
                   <path

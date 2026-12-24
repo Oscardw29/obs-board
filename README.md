@@ -50,6 +50,18 @@ Abre `http://localhost:3000`:
    - `SUPABASE_SECRET_KEY`
 4. Despliega en [Vercel](https://vercel.com).
 
+### Activar el acceso con Google
+
+1. En [Google Cloud](https://console.cloud.google.com/apis/credentials) crea un cliente OAuth de tipo **Aplicación web** y añade como URI de redirección autorizado `https://<proyecto>.supabase.co/auth/v1/callback`.
+2. En Supabase, **Authentication → Providers → Google**: actívalo y pega el ID y el secreto del cliente.
+3. En Supabase, **Authentication → URL Configuration**: pon tu dominio como **Site URL** y añade `https://<dominio>/auth/callback` a las URL de redirección.
+
+### Publicar una versión nueva
+
+1. Ejecuta de nuevo todo `supabase/schema.sql` en el **SQL Editor**. Se puede repetir sin riesgo.
+2. Publica la versión.
+3. Recarga los editores abiertos y la fuente de navegador en OBS.
+
 ---
 
 ## Atajos de teclado en el editor
