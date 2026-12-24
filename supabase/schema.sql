@@ -210,6 +210,20 @@ begin
 end;
 $$;
 
+-- Guardar un elemento con el id de otro tablero lo movería aquí. El servidor usa la clave
+-- secreta, que se salta RLS, así que se impide en la propia tabla.
+create or replace function public.keep_element_board()
+returns trigger language plpgsql set search_path = public as $$
+begin
+  raise exception 'Ese elemento pertenece a otro tablero.';
+end;
+$$;
+
+drop trigger if exists keep_element_board on public.board_elements;
+create trigger keep_element_board before update on public.board_elements
+  for each row when (old.board_id is distinct from new.board_id)
+  execute function public.keep_element_board();
+
 revoke all on function public.merge_element_patch(jsonb, jsonb) from public, anon;
 revoke all on function public.patch_board_elements(text, jsonb) from public, anon;
 grant execute on function public.merge_element_patch(jsonb, jsonb) to authenticated, service_role;

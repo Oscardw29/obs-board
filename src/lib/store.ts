@@ -142,7 +142,7 @@ export async function getUserBoardAccess(
       .from("board_members")
       .select("role, paused")
       .eq("board_id", boardId)
-      .ilike("email", user.email.toLowerCase())
+      .eq("email", user.email.toLowerCase())
       .maybeSingle();
     if (memberErr) throw new Error(formatSupabaseError(memberErr));
 
@@ -208,7 +208,7 @@ export async function listBoardsForUser(user: User): Promise<BoardSummary[]> {
     const { data: memberships, error: membershipsErr } = await supabase
       .from("board_members")
       .select("board_id")
-      .ilike("email", emailLower);
+      .eq("email", emailLower);
 
     if (membershipsErr) throw new Error(formatSupabaseError(membershipsErr));
 
@@ -823,7 +823,7 @@ export async function inviteBoardMember(
       .from("board_members")
       .select("*")
       .eq("board_id", boardId)
-      .ilike("email", email)
+      .eq("email", email)
       .maybeSingle();
 
     if (existing) {
