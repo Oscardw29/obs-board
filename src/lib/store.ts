@@ -1925,6 +1925,18 @@ export async function registerCloudMediaAsset(
   return asset;
 }
 
+/** Whoever moves a file into a board must be able to edit that board. */
+async function canMoveMedia(
+  user: User,
+  from: string | null | undefined,
+  to: string | null | undefined
+): Promise<boolean> {
+  if (!to || to === from) return true;
+  return canEditAccess(await getUserBoardAccess(to, user));
+}
+
+const MEDIA_MOVE_DENIED = "Sin permisos para mover el archivo a ese tablero.";
+
 export async function updateMediaAsset(
   user: User,
   assetId: string,
@@ -1953,6 +1965,9 @@ export async function updateMediaAsset(
         ? canEditAccess(await getUserBoardAccess(existing.board_id, user))
         : false);
     if (!canEdit) return { ok: false, error: "Sin permisos para editar este archivo." };
+    if (!(await canMoveMedia(user, existing.board_id, patch.boardId))) {
+      return { ok: false, error: MEDIA_MOVE_DENIED };
+    }
 
     const updateData: Record<string, unknown> = {};
     if (patch.name !== undefined && patch.name.trim()) {
@@ -1989,6 +2004,9 @@ export async function updateMediaAsset(
     if (!target.boardId) return { ok: false, error: "Sin permisos." };
     const access = await getUserBoardAccess(target.boardId, user);
     if (!canEditAccess(access)) return { ok: false, error: "Sin permisos." };
+  }
+  if (!(await canMoveMedia(user, target.boardId, patch.boardId))) {
+    return { ok: false, error: MEDIA_MOVE_DENIED };
   }
 
   return mutateLocalDb((db) => {

@@ -30,6 +30,9 @@ const tables: Record<string, Row[]> = {
     { id: "m1", board_id: "b1", email: "axb@test.local", role: "editor", paused: false },
   ],
   board_elements: [],
+  media_assets: [
+    { id: "med1", owner_id: "ana", board_id: "b2", name: "logo", type: "image", url: "/logo.png" },
+  ],
 };
 
 /** Applies the filters the way Postgres does, wildcards of ilike included. */
@@ -59,6 +62,9 @@ globalThis.fetch = async (input, init) => {
     ([key]) => !["select", "order", "limit"].includes(key)
   );
   const rows = table.filter((row) => filters.every(([c, f]) => matches(row, c, f)));
+  if (init?.method === "PATCH") {
+    for (const row of rows) Object.assign(row, JSON.parse(String(init.body)));
+  }
   const single = new Headers(init?.headers).get("accept")?.includes("pgrst.object");
   return Response.json(single ? rows[0] : rows);
 };
@@ -90,4 +96,25 @@ test("invitar un correo parecido crea otro miembro en vez de cambiar el existent
   assert.equal(error, undefined);
   assert.equal(member?.email, "a_b@test.local");
   assert.equal(tables.board_members[0].role, "editor");
+});
+
+test("un archivo solo se mueve a un tablero que puedes editar", async () => {
+  const [asset] = tables.media_assets;
+  const ana = { ...person("ana@test.local"), id: "ana" };
+
+  const denied = await store.updateMediaAsset(ana, "med1", { boardId: "b1" });
+  assert.deepEqual(denied, {
+    ok: false,
+    error: "Sin permisos para mover el archivo a ese tablero.",
+  });
+  assert.equal(asset.board_id, "b2");
+
+  // Same board or none: nothing is moved into someone else's board
+  assert.equal((await store.updateMediaAsset(ana, "med1", { boardId: "b2" })).ok, true);
+  assert.equal((await store.updateMediaAsset(ana, "med1", { boardId: null })).ok, true);
+  assert.equal(asset.board_id, null);
+
+  const editor = { ...person("axb@test.local"), id: "ana" };
+  assert.equal((await store.updateMediaAsset(editor, "med1", { boardId: "b1" })).ok, true);
+  assert.equal(asset.board_id, "b1");
 });
