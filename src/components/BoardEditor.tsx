@@ -9,6 +9,7 @@ import {
   Check,
   Copy,
   ExternalLink,
+  Group,
   HelpCircle,
   PanelLeft,
   PanelRight,
@@ -16,6 +17,7 @@ import {
   Radio,
   Share2,
   ShieldAlert,
+  Ungroup,
   UploadCloud,
   WifiOff,
 } from "lucide-react";
@@ -36,6 +38,18 @@ import {
   normalizeStrokePoints,
   splitFreehandStrokeByEraser,
 } from "@/lib/geometry";
+import {
+  duplicateElements,
+  expandToGroups,
+  getLockedIds,
+  groupElements,
+  reorderLayer,
+  selectedGroupId,
+  selectOnClick,
+  stepLayer,
+  ungroupElements,
+  visibilityPatches,
+} from "@/lib/groups";
 import {
   computeMoveSnap,
   computeResizeSnap,
@@ -236,6 +250,8 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
   const [assets, setAssets] = useState<MediaAsset[]>(initialAssets);
   const [folders, setFolders] = useState<MediaFolder[]>(initialFolders);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  /** Hides the group button while the selection is being dragged. */
+  const [gestureActive, setGestureActive] = useState(false);
   const [editingTextId, setEditingTextId] = useState<string | null>(null);
 
   const [tool, setTool] = useState<ToolType>("select");
@@ -686,6 +702,7 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
     }
 
     interactionRef.current = { kind: "none" };
+    setGestureActive(false);
     draftElementRef.current = null;
     setDraftElement(null);
     setMarqueeBox(null);
@@ -1147,7 +1164,10 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
   // Element Mutations
   const handleBatchPatch = useCallback(
     (
-      patches: Array<{ elementId: string; patch: Partial<BoardElement> }>,
+      patches: Array<{
+        elementId: string;
+        patch: Partial<BoardElement> | ElementPatch;
+      }>,
       opts?: { delayMs?: number }
     ) => {
       if (!canEdit || patches.length === 0) return;
@@ -1188,74 +1208,49 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
     [commit, canEdit, editingTextId]
   );
 
-  const handleDuplicateElement = useCallback(
-    (id: string) => {
+  const handleDuplicateElements = useCallback(
+    (ids: string[]) => {
       if (!canEdit) return;
-      const orig = elementsRef.current.find((e) => e.id === id);
-      if (!orig) return;
-      const copy: BoardElement = {
-        ...orig,
-        id: `el_${nanoid(12)}`,
-        name: getNextElementName(orig.type, elementsRef.current),
-        x: orig.x + 36,
-        y: orig.y + 36,
-        zIndex: getNextZIndex(elementsRef.current),
-        createdByUserId: user.id,
-        createdByEmail: user.email,
-        createdByName: user.name,
-        updatedAt: Date.now(),
-      };
-      commit((prev) => [...prev, copy]);
-      setSelectedIds([copy.id]);
+      const copies = duplicateElements(
+        elementsRef.current,
+        ids,
+        () => `el_${nanoid(12)}`,
+        {
+          createdByUserId: user.id,
+          createdByEmail: user.email,
+          createdByName: user.name,
+        }
+      );
+      if (copies.length === 0) return;
+      commit((prev) => [...prev, ...copies]);
+      setSelectedIds(copies.map((copy) => copy.id));
     },
     [commit, canEdit, user.email, user.id, user.name]
   );
 
+  const handleGroup = useCallback(() => {
+    const ids = selectedIdsRef.current;
+    if (!canEdit || ids.length < 2) return;
+    if (selectedGroupId(ids, elementsRef.current)) return;
+    commit((prev) => groupElements(prev, ids, `grp_${nanoid(12)}`));
+  }, [commit, canEdit]);
+
+  const handleUngroup = useCallback(() => {
+    const groupId = selectedGroupId(selectedIdsRef.current, elementsRef.current);
+    if (!canEdit || !groupId) return;
+    commit((prev) => ungroupElements(prev, groupId));
+  }, [commit, canEdit]);
+
   const handleMoveLayer = useCallback(
-    (id: string, direction: "up" | "down") => {
-      if (!canEdit) return;
-      const sorted = [...elementsRef.current].sort((a, b) => a.zIndex - b.zIndex);
-      const idx = sorted.findIndex((e) => e.id === id);
-      if (idx < 0) return;
-      const targetIdx = direction === "up" ? idx + 1 : idx - 1;
-      if (targetIdx < 0 || targetIdx >= sorted.length) return;
-
-      const swapped = [...sorted];
-      const temp = swapped[idx];
-      swapped[idx] = swapped[targetIdx];
-      swapped[targetIdx] = temp;
-
-      const reindexed = swapped.map((el, i) => ({
-        ...el,
-        zIndex: i + 1,
-        updatedAt: Date.now(),
-      }));
-      commit(reindexed);
+    (key: string, direction: "up" | "down") => {
+      if (canEdit) commit((prev) => stepLayer(prev, key, direction));
     },
     [commit, canEdit]
   );
 
   const handleReorderLayer = useCallback(
-    (draggedId: string, targetId: string) => {
-      if (!canEdit || draggedId === targetId) return;
-      const sortedDesc = [...elementsRef.current].sort(
-        (a, b) => b.zIndex - a.zIndex
-      );
-      const fromIdx = sortedDesc.findIndex((e) => e.id === draggedId);
-      const toIdx = sortedDesc.findIndex((e) => e.id === targetId);
-      if (fromIdx < 0 || toIdx < 0) return;
-
-      const [moved] = sortedDesc.splice(fromIdx, 1);
-      sortedDesc.splice(toIdx, 0, moved);
-      const total = sortedDesc.length;
-      const reindexed = sortedDesc
-        .map((el, i) => ({
-          ...el,
-          zIndex: total - i,
-          updatedAt: Date.now(),
-        }))
-        .sort((a, b) => a.zIndex - b.zIndex);
-      commit(reindexed);
+    (draggedKey: string, targetKey: string) => {
+      if (canEdit) commit((prev) => reorderLayer(prev, draggedKey, targetKey));
     },
     [commit, canEdit]
   );
@@ -1951,10 +1946,16 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
       if (
         mod &&
         e.key.toLowerCase() === "d" &&
-        selectedIdsRef.current.length === 1
+        selectedIdsRef.current.length > 0
       ) {
         e.preventDefault();
-        handleDuplicateElement(selectedIdsRef.current[0]);
+        handleDuplicateElements(selectedIdsRef.current);
+        return;
+      }
+      if (mod && e.key.toLowerCase() === "g") {
+        e.preventDefault();
+        if (e.shiftKey) handleUngroup();
+        else handleGroup();
         return;
       }
       if (mod && e.key === "0") {
@@ -1988,10 +1989,7 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
         canEdit
       ) {
         handleBatchPatch(
-          selectedIdsRef.current.map((id) => {
-            const el = elementsRef.current.find((item) => item.id === id);
-            return { elementId: id, patch: { visible: !(el?.visible ?? true) } };
-          })
+          visibilityPatches(selectedIdsRef.current, elementsRef.current)
         );
         return;
       }
@@ -2019,9 +2017,10 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
         const step = e.shiftKey ? 10 : 1;
         const dx = e.key === "ArrowLeft" ? -step : e.key === "ArrowRight" ? step : 0;
         const dy = e.key === "ArrowUp" ? -step : e.key === "ArrowDown" ? step : 0;
+        const locked = getLockedIds(elementsRef.current);
         const patches = selectedIdsRef.current
           .map((id) => elementsRef.current.find((item) => item.id === id))
-          .filter((el): el is BoardElement => Boolean(el && !el.locked))
+          .filter((el): el is BoardElement => Boolean(el && !locked.has(el.id)))
           .map((el) => ({
             elementId: el.id,
             patch: { x: Math.round(el.x + dx), y: Math.round(el.y + dy) },
@@ -2065,7 +2064,9 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
     fitStageToViewport,
     handleBatchPatch,
     handleDeleteElements,
-    handleDuplicateElement,
+    handleDuplicateElements,
+    handleGroup,
+    handleUngroup,
     handleRedo,
     handleUndo,
   ]);
@@ -2374,32 +2375,21 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
     e.preventDefault();
 
     const additive = e.shiftKey || e.ctrlKey || e.metaKey;
-    let nextSelected: string[];
-
-    if (additive) {
-      if (selectedIdsRef.current.includes(el.id)) {
-        nextSelected = selectedIdsRef.current.filter((id) => id !== el.id);
-      } else {
-        nextSelected = [...selectedIdsRef.current, el.id];
-      }
-      setSelectedIds(nextSelected);
-      setEditingTextId(null);
-      return;
-    }
-
-    if (selectedIdsRef.current.includes(el.id)) {
-      nextSelected = selectedIdsRef.current;
-    } else {
-      nextSelected = [el.id];
-      setSelectedIds(nextSelected);
-    }
+    const nextSelected = selectOnClick(
+      selectedIdsRef.current,
+      el.id,
+      elementsRef.current,
+      additive
+    );
+    setSelectedIds(nextSelected);
     setEditingTextId(null);
 
-    if (!canEdit || el.locked) return;
+    const locked = getLockedIds(elementsRef.current);
+    if (additive || !canEdit || locked.has(el.id)) return;
 
     const pt = screenToStage(e.clientX, e.clientY);
     const itemsToMove = elementsRef.current
-      .filter((item) => nextSelected.includes(item.id) && !item.locked)
+      .filter((item) => nextSelected.includes(item.id) && !locked.has(item.id))
       .map((item) => ({ id: item.id, origX: item.x, origY: item.y }));
 
     if (itemsToMove.length === 0) return;
@@ -2497,6 +2487,7 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
 
       interactionRef.current = { kind: "none" };
       setActiveSnapGuides([]);
+      setGestureActive(false);
 
       try {
         if (
@@ -2728,13 +2719,22 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
           right: left + width,
           bottom: top + height,
         };
+        const locked = getLockedIds(elementsRef.current);
         const hitIds = elementsRef.current
           .filter(
-            (el) => !el.locked && doRectsIntersect(box, getElementWorldBounds(el))
+            (el) =>
+              !locked.has(el.id) &&
+              doRectsIntersect(box, getElementWorldBounds(el))
           )
           .map((el) => el.id);
-        const merged = Array.from(new Set([...inter.baseSelectedIds, ...hitIds]));
-        setSelectedIds(merged);
+        setSelectedIds(
+          Array.from(
+            new Set([
+              ...inter.baseSelectedIds,
+              ...expandToGroups(hitIds, elementsRef.current),
+            ])
+          )
+        );
       }
       return;
     }
@@ -2766,6 +2766,7 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
       );
       if (!inter.moved && screenDist > 3) {
         inter.moved = true;
+        setGestureActive(true);
       }
       if (!inter.moved) return;
 
@@ -3220,6 +3221,8 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
 
   const singleSelected =
     selectedElements.length === 1 ? selectedElements[0] : null;
+  const lockedIds = useMemo(() => getLockedIds(elements), [elements]);
+  const isWholeGroup = selectedGroupId(selectedIds, elements) !== null;
   const multiBounds = useMemo(
     () =>
       selectedElements.length > 1 ? getGroupBounds(selectedElements) : null,
@@ -3512,7 +3515,7 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
             }}
             onPatchElement={(id, patch) => handlePatchElement(id, patch)}
             onDeleteElements={handleDeleteElements}
-            onDuplicateElement={handleDuplicateElement}
+            onDuplicateElement={(id) => handleDuplicateElements([id])}
             onMoveLayer={handleMoveLayer}
             onReorderLayer={handleReorderLayer}
             onTriggerVideo={handleTriggerVideo}
@@ -3860,7 +3863,7 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
               {/* Single Selection & Transform Controls (EDITOR ONLY — works even when ghost-hidden or editing text!) */}
               {singleSelected &&
                 canEdit &&
-                !singleSelected.locked && (
+                !lockedIds.has(singleSelected.id) && (
                   <div
                     className="pointer-events-none"
                     style={{
@@ -3988,7 +3991,7 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
                       .filter(
                         (item) =>
                           selectedIdsRef.current.includes(item.id) &&
-                          !item.locked
+                          !lockedIds.has(item.id)
                       )
                       .map((item) => ({
                         id: item.id,
@@ -4059,6 +4062,30 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
             </div>
           </div>
 
+          {/* Group button, just below the selection and always inside the visible area */}
+          {multiBounds && canEdit && !gestureActive && tool === "select" && (
+            <button
+              type="button"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={isWholeGroup ? handleUngroup : handleGroup}
+              title={
+                isWholeGroup ? "Desagrupar (Ctrl+Mayús+G)" : "Agrupar (Ctrl+G)"
+              }
+              className="absolute z-30 -translate-x-1/2 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-studio-900/95 border border-sky-400/50 text-xs font-medium text-sky-100 hover:bg-studio-800 shadow-xl transition-colors"
+              style={{
+                left: `clamp(70px, ${camera.x + multiBounds.cx * camera.zoom}px, calc(100% - 70px))`,
+                top: `clamp(12px, ${camera.y + multiBounds.bottom * camera.zoom + 12}px, calc(100% - 44px))`,
+              }}
+            >
+              {isWholeGroup ? (
+                <Ungroup className="w-3.5 h-3.5" />
+              ) : (
+                <Group className="w-3.5 h-3.5" />
+              )}
+              {isWholeGroup ? "Desagrupar" : "Agrupar"}
+            </button>
+          )}
+
           {/* Subtle bottom shortcut hint */}
           <div className="pointer-events-none absolute bottom-3 left-3 z-20 hidden lg:flex items-center gap-3 px-3 py-1.5 rounded-xl bg-studio-900/85 border border-white/[0.08] text-[11px] text-zinc-400 backdrop-blur">
             <span>
@@ -4092,7 +4119,7 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
             onPatchElement={(id, patch) => handlePatchElement(id, patch)}
             onBatchPatch={handleBatchPatch}
             onDeleteElements={handleDeleteElements}
-            onDuplicateElement={handleDuplicateElement}
+            onDuplicateElement={(id) => handleDuplicateElements([id])}
             onTriggerVideo={handleTriggerVideo}
             onControlAudio={handleControlAudio}
             onInsertTextFromPanel={handleInsertTextFromPanel}
