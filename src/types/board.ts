@@ -153,6 +153,10 @@ export interface BoardElement {
   locked: boolean;
   opacity: number;
 
+  // Two or more elements with the same groupId form a group
+  groupId?: string;
+  groupName?: string;
+
   // Author attribution
   createdByUserId?: string;
   createdByEmail?: string;
@@ -200,6 +204,8 @@ export interface BoardElement {
   letterSpacing?: number;
   lineHeight?: number;
   textBorderRadius?: number;
+  /** Multiplies the inner margin of the text, so scaling it keeps the same lines. */
+  textPaddingScale?: number;
 
   // Image / Video properties
   src?: string;
