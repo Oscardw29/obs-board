@@ -44,7 +44,7 @@ export function trackGroups(
     const alreadyOnStage =
       !before && members.some((el) => prev?.visibleIds.has(el.id));
 
-    groups.set(id, {
+    const stage: GroupStage = {
       id,
       frame: {
         left: bounds.left,
@@ -62,7 +62,12 @@ export function trackGroups(
               exitMs(animation),
               ...members.map((el) => exitMs(readAnimation(el.animation)))
             ),
-    });
+    };
+    // The same object while nothing changes, so that its members do not render again
+    const same =
+      before?.changedAt === stage.changedAt &&
+      JSON.stringify(before) === JSON.stringify(stage);
+    groups.set(id, same ? before : stage);
   }
   return {
     groups,

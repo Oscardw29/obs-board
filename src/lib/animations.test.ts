@@ -198,3 +198,19 @@ test("el brillo en reposo usa el mínimo del resplandor y nada si no hay brillo"
   assert.equal(readGlow(readAnimation({ light: "blink" })), null);
   assert.equal(readGlow(readAnimation(undefined)), null);
 });
+
+test("revelar no corta el texto que se sale por arriba o por abajo", () => {
+  const clips = (direction: string) =>
+    entranceTrack(
+      readAnimation({ entrance: "revealIn", entranceOptions: { direction } }),
+      box
+    )!.keyframes.map((k) => k.clipPath);
+  assert.deepEqual(clips("right"), [
+    "inset(-2000px calc(100% + 150px) -2000px -150px)",
+    "inset(-2000px -150px -2000px -150px)",
+  ]);
+  assert.deepEqual(clips("up"), [
+    "inset(calc(100% + 150px) -2000px -150px -2000px)",
+    "inset(-150px -2000px -150px -2000px)",
+  ]);
+});

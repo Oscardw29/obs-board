@@ -95,3 +95,12 @@ test("si las piezas no coinciden vale la animación de la de arriba", () => {
   const mixed = [{ ...g[0], groupAnimation: { loop: "pulse" } } as BoardElement, g[1]];
   assert.equal(stage(trackGroups(null, mixed, 0)).animation.entrance, "fadeIn");
 });
+
+test("un cambio ajeno al grupo conserva el mismo objeto", () => {
+  const other = el("z", { x: 900 });
+  const first = trackGroups(null, [...g, other], 10);
+  const moved = trackGroups(first, [...structuredClone(g), { ...other, x: 950 }], 20);
+  assert.equal(stage(moved), stage(first));
+  const grown = trackGroups(moved, [g[0], { ...g[1], x: 300 }, other], 30);
+  assert.notEqual(stage(grown), stage(first));
+});

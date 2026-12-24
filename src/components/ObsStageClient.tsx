@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { nanoid } from "nanoid";
 import { connectBoardRealtime } from "@/lib/client-realtime";
 import { applyPatch } from "@/lib/element-changes";
@@ -22,6 +22,8 @@ interface ObsStageClientProps {
   initialElements: BoardElement[];
   initialBackground?: BoardBackgroundConfig;
 }
+
+const NOTHING_YET: BoardElement[] = [];
 
 export const ObsStageClient: React.FC<ObsStageClientProps> = ({
   boardId,
@@ -326,7 +328,11 @@ export const ObsStageClient: React.FC<ObsStageClientProps> = ({
     };
   }, [boardId, clientId, obsToken, resyncSnapshot]);
 
-  const groups = useGroupStages(elements);
+  // Entrances start in the browser: drawing sooner would show the finished board for a moment
+  const [ready, setReady] = useState(false);
+  useLayoutEffect(() => setReady(true), []);
+  const staged = ready ? elements : NOTHING_YET;
+  const groups = useGroupStages(staged);
 
   return (
     <div
@@ -360,7 +366,7 @@ export const ObsStageClient: React.FC<ObsStageClientProps> = ({
             }}
           />
         )}
-        {elements.map((el) => (
+        {staged.map((el) => (
           <StageElement
             key={el.id}
             element={el}

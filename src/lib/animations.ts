@@ -454,12 +454,18 @@ function flip(axis: "X" | "Y", deg: number, box: Box, wide = true): string {
 
 /** Room left around the element so that clipping never cuts its glow or strokes. */
 const CLIP_ROOM = "-150px";
+/** Text may be much taller than its box, so the sides that do not move leave more. */
+const CLIP_ROOM_ACROSS = "-2000px";
 const CLIP_SHUT = "calc(100% + 150px)";
 const SIDES = ["up", "right", "down", "left"];
 const opposite = (side: unknown) => SIDES[(SIDES.indexOf(String(side)) + 2) % 4];
 
-function clipFrom(side?: unknown): string {
-  return `inset(${SIDES.map((s) => (s === side ? CLIP_SHUT : CLIP_ROOM)).join(" ")})`;
+function clip(side: unknown, shut: boolean): string {
+  const across = opposite(side);
+  const insets = SIDES.map((s) =>
+    s === side ? (shut ? CLIP_SHUT : CLIP_ROOM) : s === across ? CLIP_ROOM : CLIP_ROOM_ACROSS
+  );
+  return `inset(${insets.join(" ")})`;
 }
 
 /** Flattened against one side. */
@@ -529,8 +535,8 @@ function entranceFrames(a: ReadAnimation, box: Box): Frame[] {
       ];
     case "revealIn":
       return [
-        [0, { clipPath: clipFrom(a.entranceOptions.direction) }],
-        [1, { clipPath: clipFrom() }],
+        [0, { clipPath: clip(a.entranceOptions.direction, true) }],
+        [1, { clipPath: clip(a.entranceOptions.direction, false) }],
       ];
     case "stretchIn": {
       const from = opposite(a.entranceOptions.direction);
@@ -582,11 +588,13 @@ function exitFrames(a: ReadAnimation, box: Box): Frame[] {
         [0.7, { opacity: 1 }],
         [1, { opacity: 0, transform: shiftY(o.distance) }],
       ];
-    case "hideOut":
+    case "hideOut": {
+      const side = opposite(a.exitOptions.direction);
       return [
-        [0, { clipPath: clipFrom() }],
-        [1, { clipPath: clipFrom(opposite(a.exitOptions.direction)) }],
+        [0, { clipPath: clip(side, false) }],
+        [1, { clipPath: clip(side, true) }],
       ];
+    }
     case "squashOut":
       return [
         [0, squash(a.exitOptions.direction, 1)],
