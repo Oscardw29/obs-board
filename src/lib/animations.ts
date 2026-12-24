@@ -458,6 +458,442 @@ export const COMBINATIONS: Array<{
   },
 ];
 
+export interface AnimationTrack {
+  /** Layer that plays it: entrance and exit, loops, or the color of the glow. */
+  target: "phase" | "loop" | "flood";
+  keyframes: Keyframe[];
+  timing: {
+    duration: number;
+    delay: number;
+    iterations: number;
+    fill: "none" | "backwards" | "forwards";
+  };
+}
+
+export interface Box {
+  width: number;
+  height: number;
+}
+
+/** Time from 0 to 1, what it looks like then and, if it is special, the curve that follows. */
+type Frame = [offset: number, look: Record<string, string | number>, easing?: string];
+
+const n = (value: number) => Math.round(value * 10000) / 10000;
+const scale = (x: number, y?: number) =>
+  y === undefined ? `scale(${n(x)})` : `scale(${n(x)}, ${n(y)})`;
+const rotate = (deg: number) => `rotate(${n(deg)}deg)`;
+const shiftX = (px: number) => `translateX(${n(px)}px)`;
+const shiftY = (px: number) => `translateY(${n(px)}px)`;
+
+/** Far enough that no corner of the element ever passes behind the camera. */
+function flip(axis: "X" | "Y", deg: number, box: Box, wide = true): string {
+  const depth = Math.max(
+    700,
+    wide ? 1.5 * Math.max(box.width, box.height) : 0.65 * box.height
+  );
+  return `perspective(${n(depth)}px) rotate${axis}(${n(deg)}deg)`;
+}
+
+/** Room left around the element so that clipping never cuts its glow or strokes. */
+const CLIP_ROOM = "-150px";
+const CLIP_SHUT = "calc(100% + 150px)";
+const SIDES = ["up", "right", "down", "left"];
+const opposite = (side: unknown) => SIDES[(SIDES.indexOf(String(side)) + 2) % 4];
+
+function clipFrom(side?: unknown): string {
+  return `inset(${SIDES.map((s) => (s === side ? CLIP_SHUT : CLIP_ROOM)).join(" ")})`;
+}
+
+/** Flattened against one side. */
+function squash(side: unknown, size: 0 | 1): Record<string, string> {
+  const vertical = side === "up" || side === "down";
+  return {
+    transform: `scale${vertical ? "Y" : "X"}(${size})`,
+    transformOrigin: { up: "50% 0%", down: "50% 100%", left: "0% 50%", right: "100% 50%" }[
+      String(side)
+    ]!,
+  };
+}
+
+function entranceFrames(a: ReadAnimation, box: Box): Frame[] {
+  const o = a.entranceOptions as Record<string, number>;
+  const hiddenTo = (from: string, to: string): Frame[] => [
+    [0, { opacity: 0, transform: from }],
+    [1, { opacity: 1, transform: to }],
+  ];
+  switch (a.entrance) {
+    case "fadeIn":
+      return [[0, { opacity: 0 }], [1, { opacity: 1 }]];
+    case "popIn": {
+      const from = o.scale / 100;
+      return [
+        [0, { opacity: 0, transform: scale(from) }],
+        [0.65, { opacity: 1, transform: scale(1 + ((1 - from) * 6) / 35) }],
+        [1, { opacity: 1, transform: scale(1) }],
+      ];
+    }
+    case "zoomBounce":
+      return [
+        [0, { opacity: 0, transform: scale(o.scale / 100) }],
+        [0.55, { opacity: 1, transform: scale(1 + o.bounce / 100) }],
+        [0.8, { transform: scale(1 - o.bounce / 300) }],
+        [1, { opacity: 1, transform: scale(1) }],
+      ];
+    case "slideUp":
+      return hiddenTo(shiftY(o.distance), shiftY(0));
+    case "slideDown":
+      return hiddenTo(shiftY(-o.distance), shiftY(0));
+    case "slideLeft":
+      return hiddenTo(shiftX(o.distance), shiftX(0));
+    case "slideRight":
+      return hiddenTo(shiftX(-o.distance), shiftX(0));
+    case "spinIn":
+      return hiddenTo(`${rotate(-o.angle)} scale(0.65)`, `${rotate(0)} scale(1)`);
+    case "rollIn":
+      return hiddenTo(`${shiftX(-160)} ${rotate(-o.angle)}`, `${shiftX(0)} ${rotate(0)}`);
+    case "blurIn":
+      return [
+        [0, { opacity: 0, filter: `blur(${n(o.blur)}px)`, transform: scale(1.06) }],
+        [1, { opacity: 1, filter: "blur(0px)", transform: scale(1) }],
+      ];
+    case "flipIn":
+      return hiddenTo(flip("X", -o.angle, box, false), flip("X", 0, box, false));
+    case "flipSideIn":
+      return hiddenTo(flip("Y", -o.angle, box), flip("Y", 0, box));
+    case "dropIn":
+      return [
+        [0, { opacity: 0, transform: shiftY(-o.distance) }, "ease-in"],
+        [0.5, { opacity: 1, transform: shiftY(0) }, "ease-out"],
+        [0.68, { transform: shiftY(-0.18 * o.distance) }, "ease-in"],
+        [0.82, { transform: shiftY(0) }, "ease-out"],
+        [0.92, { transform: shiftY(-0.05 * o.distance) }, "ease-in"],
+        [1, { opacity: 1, transform: shiftY(0) }],
+      ];
+    case "revealIn":
+      return [
+        [0, { clipPath: clipFrom(a.entranceOptions.direction) }],
+        [1, { clipPath: clipFrom() }],
+      ];
+    case "stretchIn": {
+      const from = opposite(a.entranceOptions.direction);
+      return [[0, squash(from, 0)], [1, squash(from, 1)]];
+    }
+    case "flashIn":
+      return [
+        [0, { opacity: 0, filter: `brightness(${n(1 + o.strength / 100)})` }],
+        [0.3, { opacity: 1 }],
+        [1, { opacity: 1, filter: "brightness(1)" }],
+      ];
+    default:
+      return [];
+  }
+}
+
+function exitFrames(a: ReadAnimation, box: Box): Frame[] {
+  const o = a.exitOptions as Record<string, number>;
+  const shownTo = (from: string, to: string): Frame[] => [
+    [0, { opacity: 1, transform: from }],
+    [1, { opacity: 0, transform: to }],
+  ];
+  switch (a.exit) {
+    case "fadeOut":
+      return [[0, { opacity: 1 }], [1, { opacity: 0 }]];
+    case "popOut":
+    case "zoomOut":
+      return shownTo(scale(1), scale(o.scale / 100));
+    case "slideUpOut":
+      return shownTo(shiftY(0), shiftY(-o.distance));
+    case "slideDownOut":
+      return shownTo(shiftY(0), shiftY(o.distance));
+    case "slideLeftOut":
+      return shownTo(shiftX(0), shiftX(-o.distance));
+    case "slideRightOut":
+      return shownTo(shiftX(0), shiftX(o.distance));
+    case "spinOut":
+      return shownTo(`${rotate(0)} scale(1)`, `${rotate(o.angle)} scale(0.65)`);
+    case "blurOut":
+      return [
+        [0, { opacity: 1, filter: "blur(0px)", transform: scale(1) }],
+        [1, { opacity: 0, filter: `blur(${n(o.blur)}px)`, transform: scale(1.06) }],
+      ];
+    case "flipOut":
+      return shownTo(flip("X", 0, box, false), flip("X", o.angle, box, false));
+    case "fallOut":
+      return [
+        [0, { opacity: 1, transform: shiftY(0) }],
+        [0.7, { opacity: 1 }],
+        [1, { opacity: 0, transform: shiftY(o.distance) }],
+      ];
+    case "hideOut":
+      return [
+        [0, { clipPath: clipFrom() }],
+        [1, { clipPath: clipFrom(opposite(a.exitOptions.direction)) }],
+      ];
+    case "squashOut":
+      return [
+        [0, squash(a.exitOptions.direction, 1)],
+        [1, squash(a.exitOptions.direction, 0)],
+      ];
+    default:
+      return [];
+  }
+}
+
+function loopFrames(a: ReadAnimation, box: Box): Frame[] {
+  const o = a.loopOptions as Record<string, number>;
+  const { direction, turn: way, axis } = a.loopOptions;
+  const sign = way === "ccw" ? -1 : 1;
+  const at = (offset: number, transform: string, easing?: string): Frame => [
+    offset,
+    { transform },
+    easing,
+  ];
+  switch (a.loop) {
+    case "float": {
+      const move = (d: number) =>
+        direction === "diagonal"
+          ? `translate(${n(0.7 * d)}px, ${n(-0.7 * d)}px)`
+          : direction === "horizontal"
+            ? shiftX(d)
+            : shiftY(-d);
+      return [at(0, move(0)), at(0.5, move(o.distance)), at(1, move(0))];
+    }
+    case "bounce":
+      return [
+        at(0, shiftY(0)),
+        at(0.45, shiftY(-o.distance)),
+        at(0.7, shiftY(-o.distance / 4)),
+        at(1, shiftY(0)),
+      ];
+    case "shake": {
+      const move = direction === "vertical" ? shiftY : shiftX;
+      return [
+        at(0, move(0)),
+        at(0.2, move(-o.distance)),
+        at(0.4, move(o.distance)),
+        at(0.6, move(-0.8 * o.distance)),
+        at(0.8, move(0.8 * o.distance)),
+        at(1, move(0)),
+      ];
+    }
+    case "wiggle":
+      return [
+        at(0, rotate(0)),
+        at(0.25, rotate(-o.angle)),
+        at(0.75, rotate(o.angle)),
+        at(1, rotate(0)),
+      ];
+    case "pulse":
+      return [at(0, scale(1)), at(0.5, scale(1 + o.growth / 100)), at(1, scale(1))];
+    case "heartbeat":
+      return [
+        at(0, scale(1)),
+        at(0.14, scale(1 + o.growth / 100)),
+        at(0.28, scale(1)),
+        at(0.42, scale(1 + o.growth / 150)),
+        at(0.7, scale(1)),
+        at(1, scale(1)),
+      ];
+    case "spinSlow":
+      return [at(0, rotate(0), "linear"), at(1, rotate(360 * sign))];
+    case "pendulum": {
+      const hang = (offset: number, deg: number, easing?: string): Frame => [
+        offset,
+        { transform: rotate(deg), transformOrigin: "50% 0%" },
+        easing,
+      ];
+      return [
+        hang(0, 0, "ease-out"),
+        hang(0.25, -o.angle, "ease-in-out"),
+        hang(0.75, o.angle, "ease-in"),
+        hang(1, 0),
+      ];
+    }
+    case "orbit":
+      return Array.from({ length: 17 }, (_, i) => {
+        const t = (i / 16) * 2 * Math.PI;
+        const x = sign * o.radius * Math.sin(t);
+        const y = o.radius * (Math.cos(t) - 1);
+        return at(i / 16, `translate(${n(x)}px, ${n(y)}px)`, "linear");
+      });
+    case "jelly": {
+      const s = o.strength / 100;
+      return [
+        at(0, scale(1, 1)),
+        at(0.3, scale(1 + s, 1 - s)),
+        at(0.5, scale(1 - 0.6 * s, 1 + 0.6 * s)),
+        at(0.7, scale(1 + 0.3 * s, 1 - 0.3 * s)),
+        at(1, scale(1, 1)),
+      ];
+    }
+    case "spin3d": {
+      const side = axis === "x" ? "X" : "Y";
+      return [
+        at(0, flip(side, 0, box), "linear"),
+        at(1, flip(side, 360 * sign, box)),
+      ];
+    }
+    case "attention": {
+      const s = o.strength / 100;
+      const deg = o.strength / 2;
+      const small = `${scale(1 - s / 2)} ${rotate(-deg)}`;
+      const shakes = [3, 4, 5, 6, 7, 8, 9].map((i) =>
+        at(i / 10, `${scale(1 + s)} ${rotate(i % 2 ? deg : -deg)}`)
+      );
+      const rest = `${scale(1)} ${rotate(0)}`;
+      return [at(0, rest), at(0.1, small), at(0.2, small), ...shakes, at(1, rest)];
+    }
+    default:
+      return [];
+  }
+}
+
+function lightFrames(a: ReadAnimation): Frame[] {
+  const o = a.lightOptions as Record<string, number>;
+  switch (a.light) {
+    case "glow":
+      return [
+        [0, { floodOpacity: n(o.min / 100) }],
+        [0.5, { floodOpacity: n(o.max / 100) }],
+        [1, { floodOpacity: n(o.min / 100) }],
+      ];
+    case "neonFlicker":
+      return [
+        [0, 1],
+        [0.08, 1],
+        [0.09, 0.15],
+        [0.13, 1],
+        [0.15, 0.1],
+        [0.2, 1],
+        [0.55, 1],
+        [0.56, 0.3],
+        [0.6, 1],
+        [1, 1],
+      ].map(([offset, power]) => [
+        offset,
+        { floodOpacity: n((power * o.strength) / 100) },
+        "linear",
+      ]);
+    case "rainbow":
+      return [0, 60, 120, 180, 240, 300, 360].map((hue) => [
+        n(hue / 360),
+        { floodColor: `hsl(${hue} 100% 60%)` },
+        "linear",
+      ]);
+    case "blink":
+      return [
+        [0, { opacity: 1 }],
+        [0.5, { opacity: n(o.min / 100) }],
+        [1, { opacity: 1 }],
+      ];
+    case "hueCycle":
+      return [
+        [0, { filter: "hue-rotate(0deg)" }, "linear"],
+        [1, { filter: "hue-rotate(360deg)" }],
+      ];
+    default:
+      return [];
+  }
+}
+
+/** The curve goes on every frame, so that it shapes each stretch as CSS does. */
+function toKeyframes(frames: Frame[], easing: string, share = 1): Keyframe[] {
+  const keyframes = frames.map(([offset, look, own]) => ({
+    ...look,
+    offset: n(offset * share),
+    easing: own ?? easing,
+  }));
+  return share < 1
+    ? [...keyframes, { ...keyframes[keyframes.length - 1], offset: 1 }]
+    : keyframes;
+}
+
+function repeatTrack(
+  target: AnimationTrack["target"],
+  frames: Frame[],
+  a: ReadAnimation,
+  cycle: number,
+  pause: number
+): AnimationTrack | null {
+  if (frames.length === 0) return null;
+  return {
+    target,
+    keyframes: toKeyframes(frames, "ease-in-out", cycle / (cycle + pause)),
+    timing: {
+      duration: cycle + pause,
+      delay: a.entrance === "none" ? 0 : a.entranceDelayMs + a.entranceDurationMs,
+      iterations: Infinity,
+      fill: "none",
+    },
+  };
+}
+
+export function entranceTrack(a: ReadAnimation, box: Box): AnimationTrack | null {
+  if (a.entrance === "none") return null;
+  return {
+    target: "phase",
+    keyframes: toKeyframes(entranceFrames(a, box), a.entranceEasing),
+    timing: {
+      duration: a.entranceDurationMs,
+      delay: a.entranceDelayMs,
+      iterations: 1,
+      fill: "backwards",
+    },
+  };
+}
+
+export function exitTrack(a: ReadAnimation, box: Box): AnimationTrack | null {
+  if (a.exit === "none") return null;
+  return {
+    target: "phase",
+    keyframes: toKeyframes(exitFrames(a, box), a.exitEasing),
+    timing: { duration: a.exitDurationMs, delay: 0, iterations: 1, fill: "forwards" },
+  };
+}
+
+export function loopTrack(a: ReadAnimation, box: Box): AnimationTrack | null {
+  return repeatTrack("loop", loopFrames(a, box), a, a.loopDurationMs, a.loopPauseMs);
+}
+
+export function lightTrack(a: ReadAnimation): AnimationTrack | null {
+  const pause = findAnimation("light", a.light).noPause ? 0 : a.lightPauseMs;
+  const target = a.light === "blink" || a.light === "hueCycle" ? "loop" : "flood";
+  return repeatTrack(target, lightFrames(a), a, a.lightDurationMs, pause);
+}
+
+export interface Glow {
+  /** Each part shines with its own color; otherwise all of it with `color`. */
+  own: boolean;
+  color: string;
+  size: number;
+  /** 0 to 1, while the light is not animating. */
+  strength: number;
+}
+
+export function readGlow(a: ReadAnimation): Glow | null {
+  const o = a.lightOptions as Record<string, number>;
+  switch (a.light) {
+    case "glow":
+    case "steady":
+    case "neonFlicker":
+      return {
+        own: a.lightOptions.colorMode === "own",
+        color: String(a.lightOptions.color),
+        size: o.size,
+        strength: n((a.light === "glow" ? o.min : o.strength) / 100),
+      };
+    case "rainbow":
+      return {
+        own: false,
+        color: "hsl(0 100% 60%)",
+        size: o.size,
+        strength: n(o.strength / 100),
+      };
+    default:
+      return null;
+  }
+}
+
 const ENTRANCE_KEYFRAMES: Partial<Record<EntranceAnimation, string>> = {
   none: "",
   fadeIn: "obFadeIn",

@@ -3,9 +3,15 @@ import test from "node:test";
 import {
   CATALOG,
   COMBINATIONS,
+  entranceTrack,
+  exitTrack,
+  lightTrack,
+  loopTrack,
   pickAnimation,
   readAnimation,
+  readGlow,
   type AnimationPhase,
+  type ReadAnimation,
 } from "./animations.ts";
 
 test("el catálogo tiene lo acordado, sin repetidos", () => {
@@ -112,5 +118,84 @@ test("las combinaciones usan los colores del elemento", () => {
 });
 
 test("la intensidad traducida no deja decimales largos", () => {
-  assert.equal(readAnimation({ loop: "wiggle", intensity: 1.1 }).loopOptions.angle, 4.95);
+  assert.equal(readAnimation({ loop: "pulse", intensity: 1.1 }).loopOptions.growth, 7.7);
+});
+
+const box = { width: 400, height: 200 };
+
+test("toda animación produce fotogramas ordenados y completos", () => {
+  const build = { entrance: entranceTrack, loop: loopTrack, light: lightTrack, exit: exitTrack };
+  for (const phase of Object.keys(CATALOG) as AnimationPhase[]) {
+    for (const { id } of CATALOG[phase]) {
+      const track = build[phase](readAnimation({ [phase]: id }), box);
+      if (id === "none" || id === "steady") {
+        assert.equal(track, null);
+        continue;
+      }
+      const offsets = track!.keyframes.map((k) => k.offset as number);
+      assert.equal(offsets[0], 0, id);
+      assert.equal(offsets.at(-1), 1, id);
+      assert.deepEqual(offsets, [...offsets].sort((a, b) => a - b), id);
+      assert.ok(!/NaN|undefined/.test(JSON.stringify(track)), id);
+    }
+  }
+});
+
+test("la pausa alarga el ciclo sin cambiar el movimiento", () => {
+  const t = loopTrack(
+    readAnimation({ loop: "pulse", loopDurationMs: 1000, loopPauseMs: 3000 }),
+    box
+  )!;
+  assert.equal(t.timing.duration, 4000);
+  assert.deepEqual(t.keyframes.map((k) => k.offset), [0, 0.125, 0.25, 1]);
+  assert.equal(t.keyframes[2].transform, t.keyframes[3].transform);
+});
+
+test("el bucle espera a la entrada", () => {
+  const a = readAnimation({
+    entrance: "fadeIn",
+    entranceDurationMs: 400,
+    entranceDelayMs: 100,
+    loop: "float",
+    light: "glow",
+  });
+  assert.equal(loopTrack(a, box)!.timing.delay, 500);
+  assert.equal(lightTrack(a)!.timing.delay, 500);
+  assert.equal(loopTrack(readAnimation({ loop: "float" }), box)!.timing.delay, 0);
+});
+
+test("lo antiguo conserva sus medidas", () => {
+  const pop = entranceTrack(readAnimation({ entrance: "popIn", intensity: 2 }), box)!;
+  assert.deepEqual(
+    pop.keyframes.map((k) => k.transform),
+    ["scale(0.3)", "scale(1.12)", "scale(1)"]
+  );
+  const beat = loopTrack(readAnimation({ loop: "heartbeat" }), box)!;
+  assert.deepEqual(
+    beat.keyframes.map((k) => [k.offset, k.transform]),
+    [
+      [0, "scale(1)"],
+      [0.14, "scale(1.12)"],
+      [0.28, "scale(1)"],
+      [0.42, "scale(1.08)"],
+      [0.7, "scale(1)"],
+      [1, "scale(1)"],
+    ]
+  );
+});
+
+test("un giro 3D ancho queda siempre delante de la cámara", () => {
+  const t = loopTrack(readAnimation({ loop: "spin3d" }), { width: 1920, height: 200 })!;
+  assert.match(String(t.keyframes[0].transform), /^perspective\(2880px\)/);
+});
+
+test("el brillo en reposo usa el mínimo del resplandor y nada si no hay brillo", () => {
+  assert.deepEqual(readGlow(readAnimation({ light: "glow" })), {
+    own: true,
+    color: "#38bdf8",
+    size: 16,
+    strength: 0.35,
+  });
+  assert.equal(readGlow(readAnimation({ light: "blink" })), null);
+  assert.equal(readGlow(readAnimation(undefined)), null);
 });
