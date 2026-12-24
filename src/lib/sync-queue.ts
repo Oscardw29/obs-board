@@ -1,8 +1,9 @@
+import type { ElementPatchEntry } from "@/types/board";
+import { mergePatches } from "./element-changes.ts";
+
 export type QueuedBoardAction = {
   kind:
-    | "upsert"
     | "upsertMany"
-    | "patch"
     | "batchPatch"
     | "replace"
     | "delete"
@@ -11,159 +12,181 @@ export type QueuedBoardAction = {
     | "authorVisibility"
     | "authorDelete";
   elementId?: string;
-  elementIds?: string[];
   payload: Record<string, unknown>;
 };
 
+const RETRY_DELAYS_MS = [350, 950, 2500, 5000, 10000];
+const REQUEST_TIMEOUT_MS = 20000;
+/** An expired session (401) can be renewed in another tab, so those changes are kept too. */
+const RETRYABLE_CLIENT_ERRORS = new Set([401, 408, 429]);
+
+/** Folds `next` into `last` when order is preserved by doing so. */
+function mergeActions(
+  last: QueuedBoardAction,
+  next: QueuedBoardAction
+): QueuedBoardAction | null {
+  if (last.kind !== next.kind) return null;
+  if (next.kind === "batchPatch") {
+    return {
+      ...next,
+      payload: {
+        ...next.payload,
+        patches: mergePatches(
+          last.payload.patches as ElementPatchEntry[],
+          next.payload.patches as ElementPatchEntry[]
+        ),
+      },
+    };
+  }
+  if (next.kind === "controlAudio" && last.elementId === next.elementId) {
+    return next;
+  }
+  return null;
+}
+
+/** Sends board changes one at a time, in order, keeping each one until the server answers. */
 export class BoardSyncQueue {
+  version = 0;
   private queue: QueuedBoardAction[] = [];
-  private flushing = false;
-  private disposed = false;
+  private inFlight: QueuedBoardAction | null = null;
+  private delayTimer: ReturnType<typeof setTimeout> | null = null;
+  private idleWaiters = new Set<() => void>();
+  private detached = false;
   private readonly boardId: string;
   private readonly onError?: (msg: string | null) => void;
-  private readonly onForceResync?: () => void;
+  private readonly onRejected?: () => void;
+  private readonly beforeSend?: () => Promise<void>;
+  private readonly retryDelaysMs: number[];
 
   constructor(options: {
     boardId: string;
     onError?: (msg: string | null) => void;
-    onForceResync?: () => void;
+    /** A change was refused for good; called once nothing else is pending. */
+    onRejected?: () => void;
+    beforeSend?: () => Promise<void>;
+    retryDelaysMs?: number[];
   }) {
     this.boardId = options.boardId;
     this.onError = options.onError;
-    this.onForceResync = options.onForceResync;
+    this.onRejected = options.onRejected;
+    this.beforeSend = options.beforeSend;
+    this.retryDelaysMs = options.retryDelaysMs ?? RETRY_DELAYS_MS;
   }
 
-  enqueue(action: QueuedBoardAction): void {
-    if (this.disposed) return;
+  enqueue(action: QueuedBoardAction, opts?: { delayMs?: number }): void {
+    this.version++;
+    const last = this.queue[this.queue.length - 1];
+    const merged = last ? mergeActions(last, action) : null;
+    if (merged) this.queue[this.queue.length - 1] = merged;
+    else this.queue.push(action);
 
-    // Coalesce consecutive patches on the same elementId
-    if (action.kind === "patch" && action.elementId) {
-      const existingIdx = this.queue.findIndex(
-        (item) => item.kind === "patch" && item.elementId === action.elementId
-      );
-      if (existingIdx >= 0) {
-        const existing = this.queue[existingIdx];
-        const prevPatch = (existing.payload.patch as Record<string, unknown>) ?? {};
-        const nextPatch = (action.payload.patch as Record<string, unknown>) ?? {};
-        this.queue[existingIdx] = {
-          ...existing,
-          payload: {
-            ...action.payload,
-            patch: { ...prevPatch, ...nextPatch },
-          },
-        };
-        void this.pump();
-        return;
-      }
+    if (opts?.delayMs) {
+      this.delayTimer ??= setTimeout(() => void this.pump(), opts.delayMs);
+    } else {
+      void this.pump();
     }
-
-    // If deleting elements, drop pending patches/upserts for those deleted IDs
-    if (action.kind === "delete" && action.elementIds?.length) {
-      const delSet = new Set(action.elementIds);
-      this.queue = this.queue.filter((item) => {
-        if (
-          (item.kind === "patch" || item.kind === "upsert") &&
-          item.elementId &&
-          delSet.has(item.elementId)
-        ) {
-          return false;
-        }
-        return true;
-      });
-    }
-
-    // Coalesce consecutive controlAudio calls on the same elementId
-    if (action.kind === "controlAudio" && action.elementId) {
-      const existingIdx = this.queue.findIndex(
-        (item) => item.kind === "controlAudio" && item.elementId === action.elementId
-      );
-      if (existingIdx >= 0) {
-        this.queue[existingIdx] = action;
-        void this.pump();
-        return;
-      }
-    }
-
-    // If replacing the entire board, supersede older mutations except triggered videos/audios
-    if (action.kind === "replace") {
-      this.queue = this.queue.filter(
-        (item) => item.kind === "triggerVideo" || item.kind === "controlAudio"
-      );
-    }
-
-    this.queue.push(action);
-    void this.pump();
   }
 
   hasPendingWork(): boolean {
-    return this.flushing || this.queue.length > 0;
+    return this.inFlight !== null || this.queue.length > 0;
+  }
+
+  /** Resolves true once everything is saved, or false if that takes longer than `timeoutMs`. */
+  whenIdle(timeoutMs: number): Promise<boolean> {
+    if (!this.hasPendingWork()) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      const done = (idle: boolean) => {
+        clearTimeout(timer);
+        this.idleWaiters.delete(onIdle);
+        resolve(idle);
+      };
+      const onIdle = () => done(true);
+      const timer = setTimeout(() => done(false), timeoutMs);
+      this.idleWaiters.add(onIdle);
+    });
+  }
+
+  /** Last attempt while the page closes. Every action is safe to receive twice. */
+  sendRemainingOnUnload(): void {
+    const remaining = this.inFlight
+      ? [this.inFlight, ...this.queue]
+      : this.queue;
+    for (const action of remaining) {
+      this.post(action, { keepalive: true }).catch(() => {});
+    }
+  }
+
+  /** Stops reporting to the editor but still sends whatever is pending. */
+  detach(): void {
+    this.detached = true;
+  }
+
+  private report(msg: string | null): void {
+    if (!this.detached) this.onError?.(msg);
+  }
+
+  private post(
+    action: QueuedBoardAction,
+    init: RequestInit
+  ): Promise<Response> {
+    return fetch(`/api/boards/${encodeURIComponent(this.boardId)}/elements`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(action.payload),
+      ...init,
+    });
   }
 
   private async pump(): Promise<void> {
-    if (this.flushing || this.disposed) return;
-    this.flushing = true;
-
-    try {
-      while (this.queue.length > 0 && !this.disposed) {
-        const next = this.queue.shift()!;
-        const ok = await this.sendWithRetry(next);
-        if (!ok && next.kind !== "patch") {
-          // Trigger reconciliation if an authoritative write failed
-          this.onForceResync?.();
-        }
-      }
-    } finally {
-      this.flushing = false;
-      if (this.queue.length > 0 && !this.disposed) {
-        void this.pump();
-      }
+    if (this.delayTimer) {
+      clearTimeout(this.delayTimer);
+      this.delayTimer = null;
     }
+    if (this.inFlight) return;
+
+    let rejected = false;
+    while (this.queue.length > 0) {
+      this.inFlight = this.queue.shift()!;
+      const saved = await this.sendUntilAnswered(this.inFlight);
+      this.inFlight = null;
+      if (!saved) rejected = true;
+      // Keep a rejection on screen instead of clearing it with the next success
+      else if (!rejected) this.report(null);
+    }
+
+    if (rejected && !this.detached) this.onRejected?.();
+    for (const resolve of Array.from(this.idleWaiters)) resolve();
   }
 
-  private async sendWithRetry(action: QueuedBoardAction): Promise<boolean> {
-    const delays = [0, 350, 950];
-    let lastError: string | null = null;
-
-    for (let attempt = 0; attempt < delays.length; attempt++) {
-      if (this.disposed) return false;
-      if (delays[attempt] > 0) {
-        await new Promise((r) => setTimeout(r, delays[attempt]));
-      }
-
+  /** Returns false only when the server refuses the change for good. */
+  private async sendUntilAnswered(action: QueuedBoardAction): Promise<boolean> {
+    for (let attempt = 0; ; attempt++) {
       try {
-        const res = await fetch(
-          `/api/boards/${encodeURIComponent(this.boardId)}/elements`,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(action.payload),
-          }
-        );
-
-        if (res.ok) {
-          this.onError?.(null);
-          return true;
-        }
+        await this.beforeSend?.();
+        const res = await this.post(action, {
+          signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        });
+        if (res.ok) return true;
 
         const data = (await res.json().catch(() => ({}))) as { error?: string };
-        lastError = data.error || `Error guardando cambios (HTTP ${res.status})`;
-
-        // Do not retry 401/403/400 client authorization or validation errors
-        if (res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429) {
-          this.onError?.(lastError);
+        this.report(
+          data.error || `Error guardando cambios (HTTP ${res.status})`
+        );
+        if (
+          res.status >= 400 &&
+          res.status < 500 &&
+          !RETRYABLE_CLIENT_ERRORS.has(res.status)
+        ) {
           return false;
         }
       } catch {
-        lastError = "Error de red guardando los cambios.";
+        this.report(
+          "Sin conexión con el servidor. Tus cambios se guardarán cuando vuelva."
+        );
       }
+      const delay =
+        this.retryDelaysMs[Math.min(attempt, this.retryDelaysMs.length - 1)];
+      await new Promise((r) => setTimeout(r, delay));
     }
-
-    this.onError?.(lastError);
-    return false;
-  }
-
-  dispose(): void {
-    this.disposed = true;
-    this.queue = [];
   }
 }

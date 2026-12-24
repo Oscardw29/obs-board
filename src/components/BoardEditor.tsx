@@ -23,7 +23,7 @@ import {
   connectBoardRealtime,
   type RealtimeConnection,
 } from "@/lib/client-realtime";
-import { applyPatch } from "@/lib/element-changes";
+import { applyPatch, toWirePatch } from "@/lib/element-changes";
 import { ensureCustomFontLoaded } from "@/lib/fonts";
 import {
   doRectsIntersect,
@@ -316,9 +316,6 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
   const liveStrokeSeqRef = useRef(0);
   const finalizedDraftsRef = useRef<Map<string, number>>(new Map());
   const remoteStrokeSeqRef = useRef<Map<string, number>>(new Map());
-  const patchDebounceRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(
-    new Map()
-  );
   const lastHashRef = useRef("");
 
   // Show onboarding tutorial once on first run
@@ -587,11 +584,11 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
     const q = new BoardSyncQueue({
       boardId: initialBoard.id,
       onError: setSaveError,
-      onForceResync: () => void resyncBoardSnapshot(true),
+      onRejected: () => void resyncBoardSnapshot(true),
     });
     syncQueueRef.current = q;
     return () => {
-      q.dispose();
+      q.detach();
       syncQueueRef.current = null;
     };
   }, [initialBoard.id, resyncBoardSnapshot]);
@@ -629,9 +626,12 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
         element,
       });
       syncQueueRef.current?.enqueue({
-        kind: "upsert",
-        elementId: element.id,
-        payload: { action: "upsert", senderId: clientId, element },
+        kind: "upsertMany",
+        payload: {
+          action: "upsertMany",
+          senderId: clientId,
+          elements: [element],
+        },
       });
     },
     [clientId]
@@ -653,37 +653,39 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
     [clientId]
   );
 
-  const persistPatch = useCallback(
-    (elementId: string, patch: Partial<BoardElement>) => {
-      realtimeRef.current?.sendPersistedBroadcast({
-        type: "element:patch",
-        senderId: clientId,
-        elementId,
-        patch,
-      });
-      syncQueueRef.current?.enqueue({
-        kind: "patch",
-        elementId,
-        payload: { action: "patch", senderId: clientId, elementId, patch },
-      });
-    },
-    [clientId]
-  );
-
   const persistBatchPatch = useCallback(
-    (patches: Array<{ elementId: string; patch: Partial<BoardElement> }>) => {
-      if (patches.length === 0) return;
+    (
+      entries: Array<{ elementId: string; patch: Partial<BoardElement> }>,
+      opts?: { delayMs?: number }
+    ) => {
+      if (entries.length === 0) return;
+      const patches = entries.map(({ elementId, patch }) => ({
+        elementId,
+        patch: toWirePatch(patch),
+      }));
       realtimeRef.current?.sendPersistedBroadcast({
         type: "elements:batchPatch",
         senderId: clientId,
         patches,
       });
-      syncQueueRef.current?.enqueue({
-        kind: "batchPatch",
-        payload: { action: "batchPatch", senderId: clientId, patches },
-      });
+      syncQueueRef.current?.enqueue(
+        {
+          kind: "batchPatch",
+          payload: { action: "batchPatch", senderId: clientId, patches },
+        },
+        opts
+      );
     },
     [clientId]
+  );
+
+  const persistPatch = useCallback(
+    (
+      elementId: string,
+      patch: Partial<BoardElement>,
+      opts?: { delayMs?: number }
+    ) => persistBatchPatch([{ elementId, patch }], opts),
+    [persistBatchPatch]
   );
 
   const persistDelete = useCallback(
@@ -696,7 +698,6 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
       });
       syncQueueRef.current?.enqueue({
         kind: "delete",
-        elementIds,
         payload: { action: "delete", senderId: clientId, elementIds },
       });
     },
@@ -1110,19 +1111,7 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
         )
       );
 
-      if (immediate) {
-        persistPatch(id, patch);
-      } else {
-        const existingTimer = patchDebounceRef.current.get(id);
-        if (existingTimer) clearTimeout(existingTimer);
-        patchDebounceRef.current.set(
-          id,
-          setTimeout(() => {
-            persistPatch(id, patch);
-            patchDebounceRef.current.delete(id);
-          }, 140)
-        );
-      }
+      persistPatch(id, patch, immediate ? undefined : { delayMs: 140 });
     },
     [canEdit, persistPatch]
   );
