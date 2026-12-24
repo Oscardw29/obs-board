@@ -81,8 +81,15 @@ export type EntranceAnimation =
   | "zoomBounce"
   | "spinIn"
   | "blurIn"
-  | "flipIn";
+  | "flipIn"
+  | "rollIn"
+  | "flipSideIn"
+  | "dropIn"
+  | "revealIn"
+  | "stretchIn"
+  | "flashIn";
 
+/** glowPulse and rainbowHue are only read: they are lights now. */
 export type LoopAnimation =
   | "none"
   | "float"
@@ -93,7 +100,21 @@ export type LoopAnimation =
   | "bounce"
   | "shake"
   | "heartbeat"
-  | "rainbowHue";
+  | "rainbowHue"
+  | "pendulum"
+  | "orbit"
+  | "jelly"
+  | "spin3d"
+  | "attention";
+
+export type LightAnimation =
+  | "none"
+  | "glow"
+  | "steady"
+  | "neonFlicker"
+  | "rainbow"
+  | "blink"
+  | "hueCycle";
 
 export type ExitAnimation =
   | "none"
@@ -103,7 +124,13 @@ export type ExitAnimation =
   | "slideDownOut"
   | "slideLeftOut"
   | "slideRightOut"
-  | "blurOut";
+  | "blurOut"
+  | "zoomOut"
+  | "spinOut"
+  | "flipOut"
+  | "fallOut"
+  | "hideOut"
+  | "squashOut";
 
 export type AnimationEasing =
   | "ease-out"
@@ -112,16 +139,29 @@ export type AnimationEasing =
   | "ease-in-out"
   | "linear";
 
+/** Settings of one animation. CATALOG in lib/animations.ts lists the valid ones. */
+export type AnimationOptions = Record<string, number | string>;
+
 export interface ElementAnimationConfig {
   entrance?: EntranceAnimation;
   entranceDurationMs?: number;
   entranceDelayMs?: number;
   entranceEasing?: AnimationEasing;
+  entranceOptions?: AnimationOptions;
   loop?: LoopAnimation;
   loopDurationMs?: number;
+  loopPauseMs?: number;
+  loopOptions?: AnimationOptions;
+  light?: LightAnimation;
+  lightDurationMs?: number;
+  lightPauseMs?: number;
+  lightOptions?: AnimationOptions;
   exit?: ExitAnimation;
   exitDurationMs?: number;
-  intensity?: number; // 0.3 .. 2.0
+  exitEasing?: AnimationEasing;
+  exitOptions?: AnimationOptions;
+  /** Only read, from older boards: 0.3 .. 2.0 */
+  intensity?: number;
   triggerKey?: number;
 }
 
@@ -156,6 +196,8 @@ export interface BoardElement {
   // Two or more elements with the same groupId form a group
   groupId?: string;
   groupName?: string;
+  /** Same on every member; the topmost one wins. */
+  groupAnimation?: ElementAnimationConfig;
 
   // Author attribution
   createdByUserId?: string;

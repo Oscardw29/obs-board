@@ -1,9 +1,11 @@
 import type React from "react";
 import type {
   AnimationEasing,
+  AnimationOptions,
   ElementAnimationConfig,
   EntranceAnimation,
   ExitAnimation,
+  LightAnimation,
   LoopAnimation,
   StylePreset,
 } from "@/types/board";
@@ -57,7 +59,406 @@ export const EASING_OPTIONS: Array<{ id: AnimationEasing; label: string }> = [
   { id: "linear", label: "Lineal" },
 ];
 
-const ENTRANCE_KEYFRAMES: Record<EntranceAnimation, string> = {
+export type AnimationPhase = "entrance" | "loop" | "light" | "exit";
+
+export type OptionSpec =
+  | {
+      kind: "range";
+      key: string;
+      label: string;
+      min: number;
+      max: number;
+      step: number;
+      unit: string;
+      initial: number;
+      /** Value for a board saved when all animations shared one intensity. */
+      fromIntensity?: (amp: number) => number;
+    }
+  | {
+      kind: "choice";
+      key: string;
+      label: string;
+      choices: Array<{ value: string; label: string }>;
+      initial: string;
+    }
+  | { kind: "color"; key: string; label: string; initial: string };
+
+export interface AnimationSpec {
+  id: string;
+  label: string;
+  options: OptionSpec[];
+  /** The motion has its own curve, so there is none to choose. */
+  fixedEasing?: true;
+  noCycle?: true;
+  noPause?: true;
+}
+
+function range(
+  key: string,
+  label: string,
+  [min, max, step]: [number, number, number],
+  unit: string,
+  initial: number,
+  fromIntensity?: (amp: number) => number
+): OptionSpec {
+  return { kind: "range", key, label, min, max, step, unit, initial, fromIntensity };
+}
+
+function choice(
+  key: string,
+  label: string,
+  choices: Record<string, string>
+): OptionSpec {
+  return {
+    kind: "choice",
+    key,
+    label,
+    choices: Object.entries(choices).map(([value, text]) => ({ value, label: text })),
+    initial: Object.keys(choices)[0],
+  };
+}
+
+const distance = (initial: number, scaled = true) =>
+  range("distance", "Distancia", [10, 600, 1], "px", initial, scaled ? (a) => initial * a : undefined);
+const longFall = (initial: number) =>
+  range("distance", "Distancia", [50, 1200, 10], "px", initial);
+const turnAngle = (initial: number, scaled = false) =>
+  range("angle", "Ángulo", [10, 720, 5], "°", initial, scaled ? (a) => initial * a : undefined);
+const flipAngle = (scaled = false) =>
+  range("angle", "Ángulo", [10, 180, 1], "°", 75, scaled ? (a) => 75 * a : undefined);
+const swingAngle = (initial: number, scaled = false) =>
+  range("angle", "Ángulo", [0.5, 45, 0.5], "°", initial, scaled ? (a) => initial * a : undefined);
+const blur = (initial: number, scaled = false) =>
+  range("blur", "Desenfoque", [1, 40, 1], "px", initial, scaled ? (a) => initial * a : undefined);
+const growth = (initial: number) =>
+  range("growth", "Crecimiento", [1, 60, 1], "%", initial, (a) => initial * a);
+const strength = (initial: number) =>
+  range("strength", "Fuerza", [1, 30, 1], "%", initial);
+const towards = choice("direction", "Dirección", {
+  right: "Hacia la derecha",
+  left: "Hacia la izquierda",
+  up: "Hacia arriba",
+  down: "Hacia abajo",
+});
+const turn = choice("turn", "Sentido", { cw: "Horario", ccw: "Antihorario" });
+const colorMode = choice("colorMode", "Color", {
+  own: "Colores del elemento",
+  one: "Un color",
+});
+const glowColor: OptionSpec = {
+  kind: "color",
+  key: "color",
+  label: "Color del brillo",
+  initial: "#38bdf8",
+};
+const glowSize = range("size", "Tamaño", [4, 40, 1], "px", 16, (a) => 16 * a);
+const glowStrength = (initial: number) =>
+  range("strength", "Brillo", [5, 100, 1], "%", initial);
+
+/** Every animation, with its settings. The first one of each phase is "none". */
+export const CATALOG: Record<AnimationPhase, AnimationSpec[]> = {
+  entrance: [
+    { id: "none", label: "Sin entrada", options: [] },
+    { id: "fadeIn", label: "Desvanecer", options: [] },
+    {
+      id: "popIn",
+      label: "Pop elástico",
+      options: [range("scale", "Tamaño inicial", [5, 95, 1], "%", 65, (a) => 100 - 35 * a)],
+    },
+    {
+      id: "zoomBounce",
+      label: "Zoom rebote",
+      options: [
+        range("scale", "Tamaño inicial", [5, 95, 1], "%", 40),
+        range("bounce", "Rebote", [0, 40, 1], "%", 12, (a) => 12 * a),
+      ],
+    },
+    { id: "slideUp", label: "Deslizar arriba", options: [distance(48)] },
+    { id: "slideDown", label: "Deslizar abajo", options: [distance(48)] },
+    { id: "slideLeft", label: "Desde derecha", options: [distance(56)] },
+    { id: "slideRight", label: "Desde izquierda", options: [distance(56)] },
+    { id: "spinIn", label: "Giro suave", options: [turnAngle(140, true)] },
+    { id: "rollIn", label: "Rodar", options: [turnAngle(360)] },
+    { id: "blurIn", label: "Enfoque", options: [blur(14, true)] },
+    { id: "flipIn", label: "Volteo 3D", options: [flipAngle(true)] },
+    { id: "flipSideIn", label: "Volteo lateral", options: [flipAngle()] },
+    { id: "dropIn", label: "Caída con rebote", options: [longFall(300)], fixedEasing: true },
+    { id: "revealIn", label: "Revelar", options: [towards] },
+    { id: "stretchIn", label: "Estirar", options: [towards] },
+    {
+      id: "flashIn",
+      label: "Destello",
+      options: [range("strength", "Fuerza de la luz", [50, 500, 10], "%", 250)],
+    },
+  ],
+  loop: [
+    { id: "none", label: "Sin bucle", options: [] },
+    {
+      id: "float",
+      label: "Flotar",
+      options: [
+        range("distance", "Distancia", [2, 100, 1], "px", 10, (a) => 10 * a),
+        choice("direction", "Dirección", {
+          vertical: "Vertical",
+          horizontal: "Horizontal",
+          diagonal: "Diagonal",
+        }),
+      ],
+    },
+    {
+      id: "bounce",
+      label: "Rebote",
+      options: [range("distance", "Altura", [2, 200, 1], "px", 16, (a) => 16 * a)],
+    },
+    {
+      id: "shake",
+      label: "Vibrar",
+      options: [
+        range("distance", "Distancia", [1, 40, 1], "px", 5, (a) => 5 * a),
+        choice("direction", "Dirección", {
+          horizontal: "Horizontal",
+          vertical: "Vertical",
+        }),
+      ],
+    },
+    { id: "wiggle", label: "Oscilar", options: [swingAngle(4.5, true)] },
+    { id: "pulse", label: "Pulso", options: [growth(7)] },
+    { id: "heartbeat", label: "Latido", options: [growth(12)] },
+    { id: "spinSlow", label: "Rotación continua", options: [turn] },
+    { id: "pendulum", label: "Péndulo", options: [swingAngle(8)] },
+    {
+      id: "orbit",
+      label: "Órbita",
+      options: [range("radius", "Radio", [2, 100, 1], "px", 12), turn],
+    },
+    { id: "jelly", label: "Gelatina", options: [strength(10)] },
+    {
+      id: "spin3d",
+      label: "Giro 3D",
+      options: [choice("axis", "Eje", { y: "Vertical", x: "Horizontal" }), turn],
+    },
+    { id: "attention", label: "Llamar la atención", options: [strength(8)] },
+  ],
+  light: [
+    { id: "none", label: "Sin luz", options: [] },
+    {
+      id: "glow",
+      label: "Resplandor",
+      options: [
+        colorMode,
+        glowColor,
+        glowSize,
+        range("min", "Brillo mínimo", [0, 100, 1], "%", 35),
+        range("max", "Brillo máximo", [0, 100, 1], "%", 90),
+      ],
+    },
+    {
+      id: "steady",
+      label: "Brillo fijo",
+      options: [colorMode, glowColor, glowSize, glowStrength(80)],
+      noCycle: true,
+      noPause: true,
+    },
+    {
+      id: "neonFlicker",
+      label: "Neón averiado",
+      options: [colorMode, glowColor, glowSize, glowStrength(80)],
+    },
+    {
+      id: "rainbow",
+      label: "Brillo arcoíris",
+      options: [glowSize, glowStrength(90)],
+      noPause: true,
+    },
+    {
+      id: "blink",
+      label: "Aparecer y desaparecer",
+      options: [range("min", "Opacidad mínima", [0, 95, 1], "%", 20)],
+    },
+    { id: "hueCycle", label: "Ciclo cromático", options: [], noPause: true },
+  ],
+  exit: [
+    { id: "none", label: "Sin salida", options: [] },
+    { id: "fadeOut", label: "Desvanecer", options: [] },
+    {
+      id: "popOut",
+      label: "Encoger",
+      options: [range("scale", "Tamaño final", [5, 95, 1], "%", 70)],
+    },
+    {
+      id: "zoomOut",
+      label: "Acercar y desaparecer",
+      options: [range("scale", "Tamaño final", [105, 300, 1], "%", 140)],
+    },
+    { id: "slideUpOut", label: "Salir arriba", options: [distance(48)] },
+    { id: "slideDownOut", label: "Salir abajo", options: [distance(48)] },
+    { id: "slideLeftOut", label: "Salir izquierda", options: [distance(56)] },
+    { id: "slideRightOut", label: "Salir derecha", options: [distance(56)] },
+    { id: "spinOut", label: "Girar", options: [turnAngle(140)] },
+    { id: "blurOut", label: "Desenfoque", options: [blur(12)] },
+    { id: "flipOut", label: "Volteo 3D", options: [flipAngle()] },
+    { id: "fallOut", label: "Caer", options: [longFall(600)] },
+    { id: "hideOut", label: "Ocultar", options: [towards] },
+    { id: "squashOut", label: "Aplastar", options: [towards] },
+  ],
+};
+
+export const TIME_LIMITS = {
+  entranceDurationMs: { min: 120, max: 10000, initial: 450 },
+  entranceDelayMs: { min: 0, max: 10000, initial: 0 },
+  loopDurationMs: { min: 300, max: 10000, initial: 2400 },
+  loopPauseMs: { min: 0, max: 10000, initial: 0 },
+  lightDurationMs: { min: 300, max: 10000, initial: 2400 },
+  lightPauseMs: { min: 0, max: 10000, initial: 0 },
+  exitDurationMs: { min: 120, max: 10000, initial: 320 },
+} as const;
+
+type TimeKey = keyof typeof TIME_LIMITS;
+
+/** An animation with every setting present, valid and in the current format. */
+export type ReadAnimation = Required<
+  Omit<ElementAnimationConfig, "intensity" | "triggerKey">
+> & { triggerKey?: number };
+
+export function findAnimation(phase: AnimationPhase, id: unknown): AnimationSpec {
+  return CATALOG[phase].find((a) => a.id === id) ?? CATALOG[phase][0];
+}
+
+function clampNumber(value: unknown, min: number, max: number, fallback: number) {
+  return typeof value === "number" && Number.isFinite(value)
+    ? Math.min(max, Math.max(min, value))
+    : fallback;
+}
+
+function readOptions(
+  spec: AnimationSpec,
+  saved: AnimationOptions | undefined,
+  intensity: number
+): AnimationOptions {
+  const options: AnimationOptions = {};
+  for (const o of spec.options) {
+    const value = saved?.[o.key];
+    if (o.kind === "range") {
+      const fallback = o.fromIntensity
+        ? Math.round(o.fromIntensity(intensity) * 100) / 100
+        : o.initial;
+      options[o.key] = clampNumber(value, o.min, o.max, fallback);
+    } else if (o.kind === "choice") {
+      options[o.key] = o.choices.some((c) => c.value === value) ? value! : o.initial;
+    } else {
+      options[o.key] = typeof value === "string" ? value : o.initial;
+    }
+  }
+  return options;
+}
+
+/** Reads any saved animation, translating what older versions wrote. */
+export function readAnimation(
+  config: ElementAnimationConfig | undefined
+): ReadAnimation {
+  let c = config ?? {};
+  if (c.loop === "glowPulse" || c.loop === "rainbowHue") {
+    const isGlow = c.loop === "glowPulse";
+    c = {
+      ...c,
+      loop: "none",
+      light: isGlow ? "glow" : "hueCycle",
+      lightDurationMs: c.loopDurationMs,
+      lightOptions: isGlow ? { colorMode: "one" } : undefined,
+    };
+  }
+  const intensity = clampNumber(c.intensity, 0.3, 2, 1);
+  const time = (key: TimeKey) => {
+    const { min, max, initial } = TIME_LIMITS[key];
+    return clampNumber(c[key], min, max, initial);
+  };
+  const easing = (value: AnimationEasing | undefined) =>
+    EASING_OPTIONS.find((e) => e.id === value)?.id ?? EASING_OPTIONS[0].id;
+  const entrance = findAnimation("entrance", c.entrance);
+  const loop = findAnimation("loop", c.loop);
+  const light = findAnimation("light", c.light);
+  const exit = findAnimation("exit", c.exit);
+
+  return {
+    entrance: entrance.id as EntranceAnimation,
+    entranceDurationMs: time("entranceDurationMs"),
+    entranceDelayMs: time("entranceDelayMs"),
+    entranceEasing: easing(c.entranceEasing),
+    entranceOptions: readOptions(entrance, c.entranceOptions, intensity),
+    loop: loop.id as LoopAnimation,
+    loopDurationMs: time("loopDurationMs"),
+    loopPauseMs: time("loopPauseMs"),
+    loopOptions: readOptions(loop, c.loopOptions, intensity),
+    light: light.id as LightAnimation,
+    lightDurationMs: time("lightDurationMs"),
+    lightPauseMs: time("lightPauseMs"),
+    lightOptions: readOptions(light, c.lightOptions, intensity),
+    exit: exit.id as ExitAnimation,
+    exitDurationMs: time("exitDurationMs"),
+    exitEasing: easing(c.exitEasing),
+    exitOptions: readOptions(exit, c.exitOptions, intensity),
+    ...(c.triggerKey !== undefined && { triggerKey: c.triggerKey }),
+  };
+}
+
+/** Changes one animation: its own settings start over, the times stay. */
+export function pickAnimation(
+  config: ElementAnimationConfig | undefined,
+  phase: AnimationPhase,
+  id: string
+): ReadAnimation {
+  return readAnimation({
+    ...readAnimation(config),
+    [phase]: id,
+    [`${phase}Options`]: undefined,
+  });
+}
+
+export const COMBINATIONS: Array<{
+  id: string;
+  name: string;
+  animation: ElementAnimationConfig;
+}> = [
+  {
+    id: "live",
+    name: "Marcador en vivo",
+    animation: { entrance: "slideDown", light: "steady", exit: "slideUpOut" },
+  },
+  {
+    id: "alert",
+    name: "Alerta",
+    animation: {
+      entrance: "zoomBounce",
+      loop: "attention",
+      loopDurationMs: 1000,
+      loopPauseMs: 3000,
+      light: "glow",
+      exit: "popOut",
+    },
+  },
+  {
+    id: "elegant",
+    name: "Título elegante",
+    animation: { entrance: "revealIn", entranceDurationMs: 700, exit: "hideOut" },
+  },
+  {
+    id: "neon",
+    name: "Letrero de neón",
+    animation: { entrance: "flashIn", light: "neonFlicker", exit: "fadeOut" },
+  },
+  {
+    id: "sticker",
+    name: "Pegatina",
+    animation: { entrance: "popIn", loop: "wiggle", exit: "popOut" },
+  },
+  {
+    id: "floating",
+    name: "Flotante",
+    animation: { entrance: "fadeIn", loop: "float", light: "glow", exit: "fadeOut" },
+  },
+];
+
+const ENTRANCE_KEYFRAMES: Partial<Record<EntranceAnimation, string>> = {
   none: "",
   fadeIn: "obFadeIn",
   popIn: "obPopIn",
@@ -71,7 +472,7 @@ const ENTRANCE_KEYFRAMES: Record<EntranceAnimation, string> = {
   flipIn: "obFlipIn",
 };
 
-const LOOP_KEYFRAMES: Record<LoopAnimation, string> = {
+const LOOP_KEYFRAMES: Partial<Record<LoopAnimation, string>> = {
   none: "",
   float: "obFloat",
   pulse: "obPulse",
@@ -84,7 +485,7 @@ const LOOP_KEYFRAMES: Record<LoopAnimation, string> = {
   rainbowHue: "obRainbowHue",
 };
 
-const EXIT_KEYFRAMES: Record<ExitAnimation, string> = {
+const EXIT_KEYFRAMES: Partial<Record<ExitAnimation, string>> = {
   none: "",
   fadeOut: "obFadeOut",
   popOut: "obPopOut",
