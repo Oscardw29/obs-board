@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { nanoid } from "nanoid";
 import { connectBoardRealtime } from "@/lib/client-realtime";
+import { applyPatch } from "@/lib/element-changes";
 import {
   STAGE_HEIGHT,
   STAGE_WIDTH,
@@ -172,7 +173,7 @@ export const ObsStageClient: React.FC<ObsStageClientProps> = ({
           case "element:patch":
             setElements((prev) =>
               prev.map((e) =>
-                e.id === event.elementId ? { ...e, ...event.patch } : e
+                e.id === event.elementId ? applyPatch(e, event.patch) : e
               )
             );
             break;
@@ -183,7 +184,7 @@ export const ObsStageClient: React.FC<ObsStageClientProps> = ({
             setElements((prev) =>
               prev.map((e) => {
                 const p = pMap.get(e.id);
-                return p ? { ...e, ...p } : e;
+                return p ? applyPatch(e, p) : e;
               })
             );
             break;

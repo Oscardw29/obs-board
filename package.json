@@ -8,6 +8,7 @@
     "start": "next start",
     "lint": "next lint",
     "typecheck": "tsc --noEmit",
+    "test": "node --test \"src/**/*.test.ts\"",
     "postinstall": "node -e \"const fs=require('fs');if(fs.existsSync('node_modules/pdfjs-dist/build/pdf.worker.min.mjs')){fs.mkdirSync('public',{recursive:true});fs.copyFileSync('node_modules/pdfjs-dist/build/pdf.worker.min.mjs','public/pdf.worker.min.mjs');}\""
   },
   "dependencies": {

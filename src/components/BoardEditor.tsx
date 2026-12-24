@@ -23,6 +23,7 @@ import {
   connectBoardRealtime,
   type RealtimeConnection,
 } from "@/lib/client-realtime";
+import { applyPatch } from "@/lib/element-changes";
 import { ensureCustomFontLoaded } from "@/lib/fonts";
 import {
   doRectsIntersect,
@@ -833,7 +834,7 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
           case "element:patch":
             setElements((prev) =>
               prev.map((e) =>
-                e.id === event.elementId ? { ...e, ...event.patch } : e
+                e.id === event.elementId ? applyPatch(e, event.patch) : e
               )
             );
             break;
@@ -844,7 +845,7 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
             setElements((prev) =>
               prev.map((e) => {
                 const p = pMap.get(e.id);
-                return p ? { ...e, ...p } : e;
+                return p ? applyPatch(e, p) : e;
               })
             );
             break;

@@ -234,6 +234,16 @@ export interface BoardElement {
   updatedAt: number;
 }
 
+/** Field changes for one element. `null` removes the field. */
+export type ElementPatch = {
+  [K in keyof BoardElement]?: BoardElement[K] | null;
+};
+
+export interface ElementPatchEntry {
+  elementId: string;
+  patch: ElementPatch;
+}
+
 export interface StylePreset {
   id: string;
   name: string;
@@ -342,12 +352,12 @@ export type RealtimeEvent =
       type: "element:patch";
       senderId: string;
       elementId: string;
-      patch: Partial<BoardElement>;
+      patch: ElementPatch;
     }
   | {
       type: "elements:batchPatch";
       senderId: string;
-      patches: Array<{ elementId: string; patch: Partial<BoardElement> }>;
+      patches: ElementPatchEntry[];
     }
   | {
       type: "element:delete";
