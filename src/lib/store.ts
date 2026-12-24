@@ -12,11 +12,14 @@ import {
   type BoardMember,
   type BoardRole,
   type BoardSummary,
+  type ElementPatch,
+  type ElementPatchEntry,
   type MediaAsset,
   type MediaFolder,
   type User,
 } from "@/types/board";
 import { isSupabaseConfigured } from "./config";
+import { applyPatch, mergePatches } from "./element-changes";
 import { getUploadsDir, mutateLocalDb, readLocalDb } from "./local-db";
 import {
   getSupabaseAdminClient,
@@ -44,6 +47,9 @@ async function getCloudDbClient(): Promise<SupabaseClient | null> {
 }
 
 function formatSupabaseError(err: { code?: string; message: string }): string {
+  if (err.code === "PGRST202" || err.code === "42883") {
+    return "Falta la función patch_board_elements en Supabase. Ejecuta el archivo supabase/schema.sql actualizado en el SQL Editor.";
+  }
   if (
     err.code === "42P01" ||
     err.code === "PGRST205" ||
@@ -121,20 +127,23 @@ export async function getUserBoardAccess(
   if (isSupabaseConfigured()) {
     const supabase = await getCloudDbClient();
     if (!supabase) return null;
-    const { data: board } = await supabase
+    // A failed read must not look like "no access"
+    const { data: board, error: boardErr } = await supabase
       .from("boards")
       .select("id, owner_id")
       .eq("id", boardId)
       .maybeSingle();
+    if (boardErr) throw new Error(formatSupabaseError(boardErr));
     if (!board) return null;
     if (board.owner_id === user.id) return { role: "owner", paused: false };
 
-    const { data: member } = await supabase
+    const { data: member, error: memberErr } = await supabase
       .from("board_members")
       .select("role, paused")
       .eq("board_id", boardId)
       .ilike("email", user.email.toLowerCase())
       .maybeSingle();
+    if (memberErr) throw new Error(formatSupabaseError(memberErr));
 
     if (!member) return null;
     return {
@@ -405,24 +414,28 @@ export async function getBoardForUser(
     const supabase = await getCloudDbClient();
     if (!supabase) return null;
 
-    const { data: b } = await supabase
+    const { data: b, error: boardErr } = await supabase
       .from("boards")
       .select("*")
       .eq("id", boardId)
       .maybeSingle();
+    if (boardErr) throw new Error(formatSupabaseError(boardErr));
     if (!b) return null;
 
-    const { data: memberRows } = await supabase
+    const { data: memberRows, error: membersErr } = await supabase
       .from("board_members")
       .select("*")
       .eq("board_id", boardId)
       .order("invited_at", { ascending: true });
 
-    const { data: elRows } = await supabase
+    const { data: elRows, error: elementsErr } = await supabase
       .from("board_elements")
       .select("data")
       .eq("board_id", boardId)
       .order("z_index", { ascending: true });
+
+    const readErr = membersErr ?? elementsErr;
+    if (readErr) throw new Error(formatSupabaseError(readErr));
 
     const ownerNameFallback = b.owner_name ?? "Propietario";
     const elements = (elRows ?? []).map((r) => {
@@ -1071,79 +1084,65 @@ export async function removeBoardMember(
 // ELEMENTS
 // ============================================================================
 
+interface StoreFailure {
+  ok: false;
+  error: string;
+  status: 400 | 403 | 404 | 500 | 503;
+}
+
+const SUPABASE_UNAVAILABLE: StoreFailure = {
+  ok: false,
+  error: "Supabase no disponible.",
+  status: 503,
+};
+
+/** 5xx failures are retried by the editor; invalid data (SQLSTATE 22/23) never would succeed. */
+function dbFailure(err: { code?: string; message: string }): StoreFailure {
+  return {
+    ok: false,
+    error: formatSupabaseError(err),
+    status: /^2[23]/.test(err.code ?? "") ? 400 : 500,
+  };
+}
+
+async function checkCanEdit(
+  boardId: string,
+  user: User
+): Promise<StoreFailure | null> {
+  const access = await getUserBoardAccess(boardId, user);
+  if (!access) {
+    return {
+      ok: false,
+      error: "Tablero no encontrado o sin acceso.",
+      status: 404,
+    };
+  }
+  if (canEditAccess(access)) return null;
+  return {
+    ok: false,
+    error: access.paused
+      ? "Tu edición está pausada por el propietario del tablero."
+      : "No tienes permisos de edición en este tablero.",
+    status: 403,
+  };
+}
+
 export async function upsertElement(
   boardId: string,
   user: User,
   element: BoardElement
-): Promise<{ ok: boolean; element?: BoardElement; error?: string }> {
-  const access = await getUserBoardAccess(boardId, user);
-  if (!canEditAccess(access)) {
-    return {
-      ok: false,
-      error: access?.paused
-        ? "Tu edición está pausada por el propietario del tablero."
-        : "No tienes permisos de edición en este tablero.",
-    };
-  }
-
-  const normalized: BoardElement = {
-    ...element,
-    boardId,
-    createdByUserId: element.createdByUserId || user.id,
-    createdByEmail: element.createdByEmail || user.email,
-    createdByName: element.createdByName || user.name,
-    updatedAt: Date.now(),
-  };
-  const nowIso = new Date().toISOString();
-
-  if (isSupabaseConfigured()) {
-    const supabase = await getCloudDbClient();
-    if (!supabase) return { ok: false, error: "Supabase no disponible." };
-    const { error } = await supabase.from("board_elements").upsert({
-      id: normalized.id,
-      board_id: boardId,
-      z_index: normalized.zIndex,
-      visible: normalized.visible,
-      data: normalized,
-      updated_at: nowIso,
-    });
-    if (error) return { ok: false, error: formatSupabaseError(error) };
-    await supabase
-      .from("boards")
-      .update({ updated_at: nowIso })
-      .eq("id", boardId);
-    return { ok: true, element: normalized };
-  }
-
-  return mutateLocalDb((db) => {
-    const idx = db.elements.findIndex(
-      (e) => e.boardId === boardId && e.id === normalized.id
-    );
-    if (idx >= 0) {
-      db.elements[idx] = normalized;
-    } else {
-      db.elements.push(normalized);
-    }
-    const board = db.boards.find((b) => b.id === boardId);
-    if (board) board.updatedAt = nowIso;
-    return { ok: true, element: normalized };
-  });
+): Promise<{ ok: true; element: BoardElement } | StoreFailure> {
+  const res = await upsertManyElements(boardId, user, [element]);
+  return res.ok ? { ok: true, element: res.elements[0] } : res;
 }
 
 export async function upsertManyElements(
   boardId: string,
   user: User,
   elements: BoardElement[]
-): Promise<{ ok: boolean; elements?: BoardElement[]; error?: string }> {
-  const access = await getUserBoardAccess(boardId, user);
-  if (!canEditAccess(access)) {
-    return {
-      ok: false,
-      error: access?.paused
-        ? "Tu edición está pausada por el propietario."
-        : "No tienes permisos de edición.",
-    };
-  }
+): Promise<{ ok: true; elements: BoardElement[] } | StoreFailure> {
+  const denied = await checkCanEdit(boardId, user);
+  if (denied) return denied;
   if (elements.length === 0) return { ok: true, elements: [] };
 
   const nowMs = Date.now();
@@ -1159,7 +1158,7 @@ export async function upsertManyElements(
 
   if (isSupabaseConfigured()) {
     const supabase = await getCloudDbClient();
-    if (!supabase) return { ok: false, error: "Supabase no disponible." };
+    if (!supabase) return SUPABASE_UNAVAILABLE;
     const { error } = await supabase.from("board_elements").upsert(
       normalized.map((el) => ({
         id: el.id,
@@ -1170,7 +1169,7 @@ export async function upsertManyElements(
         updated_at: nowIso,
       }))
     );
-    if (error) return { ok: false, error: formatSupabaseError(error) };
+    if (error) return dbFailure(error);
     await supabase
       .from("boards")
       .update({ updated_at: nowIso })
@@ -1192,163 +1191,60 @@ export async function upsertManyElements(
   });
 }
 
+/** `element` is missing when someone else already deleted it. */
 export async function patchElement(
   boardId: string,
   user: User,
   elementId: string,
-  patch: Partial<BoardElement>
-): Promise<{ ok: boolean; element?: BoardElement; error?: string }> {
-  const access = await getUserBoardAccess(boardId, user);
-  if (!canEditAccess(access)) {
-    return {
-      ok: false,
-      error: access?.paused
-        ? "Tu edición está pausada por el propietario."
-        : "No tienes permisos de edición.",
-    };
-  }
-
-  const nowIso = new Date().toISOString();
-
-  if (isSupabaseConfigured()) {
-    const supabase = await getCloudDbClient();
-    if (!supabase) return { ok: false, error: "Supabase no disponible." };
-    const { data: existing } = await supabase
-      .from("board_elements")
-      .select("data")
-      .eq("board_id", boardId)
-      .eq("id", elementId)
-      .maybeSingle();
-    if (!existing) return { ok: false, error: "Elemento no encontrado." };
-    const updated: BoardElement = {
-      ...(existing.data as BoardElement),
-      ...patch,
-      id: elementId,
-      boardId,
-      updatedAt: Date.now(),
-    };
-    const { error } = await supabase
-      .from("board_elements")
-      .update({
-        z_index: updated.zIndex,
-        visible: updated.visible,
-        data: updated,
-        updated_at: nowIso,
-      })
-      .eq("board_id", boardId)
-      .eq("id", elementId);
-    if (error) return { ok: false, error: formatSupabaseError(error) };
-    await supabase
-      .from("boards")
-      .update({ updated_at: nowIso })
-      .eq("id", boardId);
-    return { ok: true, element: updated };
-  }
-
-  return mutateLocalDb((db) => {
-    const idx = db.elements.findIndex(
-      (e) => e.boardId === boardId && e.id === elementId
-    );
-    if (idx < 0) return { ok: false, error: "Elemento no encontrado." };
-    const updated: BoardElement = {
-      ...db.elements[idx],
-      ...patch,
-      id: elementId,
-      boardId,
-      updatedAt: Date.now(),
-    };
-    db.elements[idx] = updated;
-    const board = db.boards.find((b) => b.id === boardId);
-    if (board) board.updatedAt = nowIso;
-    return { ok: true, element: updated };
-  });
+  patch: ElementPatch
+): Promise<{ ok: true; element?: BoardElement } | StoreFailure> {
+  const res = await batchPatchElements(boardId, user, [{ elementId, patch }]);
+  return res.ok ? { ok: true, element: res.elements[0] } : res;
 }
 
 export async function batchPatchElements(
   boardId: string,
   user: User,
-  patches: Array<{ elementId: string; patch: Partial<BoardElement> }>
-): Promise<{ ok: boolean; elements?: BoardElement[]; error?: string }> {
-  const access = await getUserBoardAccess(boardId, user);
-  if (!canEditAccess(access)) {
-    return { ok: false, error: "No tienes permisos de edición." };
-  }
-  if (patches.length === 0) return { ok: true, elements: [] };
+  patches: ElementPatchEntry[]
+): Promise<{ ok: true; elements: BoardElement[] } | StoreFailure> {
+  const denied = await checkCanEdit(boardId, user);
+  if (denied) return denied;
+  return writePatches(boardId, patches);
+}
 
-  const patchMap = new Map<string, Partial<BoardElement>>();
-  for (const item of patches) {
-    const prev = patchMap.get(item.elementId) ?? {};
-    patchMap.set(item.elementId, { ...prev, ...item.patch });
-  }
-
-  const nowMs = Date.now();
-  const nowIso = new Date().toISOString();
+/** Callers must have checked permissions already. */
+async function writePatches(
+  boardId: string,
+  entries: ElementPatchEntry[]
+): Promise<{ ok: true; elements: BoardElement[] } | StoreFailure> {
+  if (entries.length === 0) return { ok: true, elements: [] };
+  const patches = mergePatches([], entries);
 
   if (isSupabaseConfigured()) {
     const supabase = await getCloudDbClient();
-    if (!supabase) return { ok: false, error: "Supabase no disponible." };
-
-    const ids = Array.from(patchMap.keys());
-    const { data: rows } = await supabase
-      .from("board_elements")
-      .select("id, data")
-      .eq("board_id", boardId)
-      .in("id", ids);
-
-    const updatedEls: BoardElement[] = [];
-    for (const r of rows ?? []) {
-      const p = patchMap.get(r.id as string);
-      if (!p) continue;
-      updatedEls.push({
-        ...(r.data as BoardElement),
-        ...p,
-        id: r.id as string,
-        boardId,
-        updatedAt: nowMs,
-      });
-    }
-
-    if (updatedEls.length > 0) {
-      const { error } = await supabase.from("board_elements").upsert(
-        updatedEls.map((el) => ({
-          id: el.id,
-          board_id: boardId,
-          z_index: el.zIndex,
-          visible: el.visible,
-          data: el,
-          updated_at: nowIso,
-        }))
-      );
-      if (error) return { ok: false, error: formatSupabaseError(error) };
-      await supabase
-        .from("boards")
-        .update({ updated_at: nowIso })
-        .eq("id", boardId);
-    }
-
-    return { ok: true, elements: updatedEls };
+    if (!supabase) return SUPABASE_UNAVAILABLE;
+    const { data, error } = await supabase.rpc("patch_board_elements", {
+      target_board_id: boardId,
+      patches,
+    });
+    if (error) return dbFailure(error);
+    return { ok: true, elements: (data ?? []) as BoardElement[] };
   }
 
   return mutateLocalDb((db) => {
-    const updatedEls: BoardElement[] = [];
-    for (let i = 0; i < db.elements.length; i++) {
-      const el = db.elements[i];
-      if (el.boardId !== boardId) continue;
-      const p = patchMap.get(el.id);
-      if (!p) continue;
-      const next: BoardElement = {
-        ...el,
-        ...p,
-        id: el.id,
-        boardId,
-        updatedAt: nowMs,
-      };
-      db.elements[i] = next;
-      updatedEls.push(next);
-    }
+    const nowMs = Date.now();
+    const byId = new Map(patches.map((p) => [p.elementId, p.patch]));
+    const updated: BoardElement[] = [];
+    db.elements = db.elements.map((el) => {
+      const patch = el.boardId === boardId ? byId.get(el.id) : undefined;
+      if (!patch) return el;
+      const next = { ...applyPatch(el, patch), updatedAt: nowMs };
+      updated.push(next);
+      return next;
+    });
     const board = db.boards.find((b) => b.id === boardId);
-    if (board) board.updatedAt = nowIso;
-    return { ok: true, elements: updatedEls };
+    if (board) board.updatedAt = new Date(nowMs).toISOString();
+    return { ok: true, elements: updated };
   });
 }
 
@@ -1356,11 +1252,9 @@ export async function replaceElements(
   boardId: string,
   user: User,
   elements: BoardElement[]
-): Promise<{ ok: boolean; error?: string }> {
-  const access = await getUserBoardAccess(boardId, user);
-  if (!canEditAccess(access)) {
-    return { ok: false, error: "No tienes permisos de edición." };
-  }
+): Promise<{ ok: true } | StoreFailure> {
+  const denied = await checkCanEdit(boardId, user);
+  if (denied) return denied;
 
   const nowIso = new Date().toISOString();
   const normalized = elements.map((el) => ({
@@ -1374,7 +1268,7 @@ export async function replaceElements(
 
   if (isSupabaseConfigured()) {
     const supabase = await getCloudDbClient();
-    if (!supabase) return { ok: false, error: "Supabase no disponible." };
+    if (!supabase) return SUPABASE_UNAVAILABLE;
 
     // Upsert new/kept elements first so there is never an empty-board race window
     if (normalized.length > 0) {
@@ -1388,7 +1282,7 @@ export async function replaceElements(
           updated_at: nowIso,
         }))
       );
-      if (upErr) return { ok: false, error: formatSupabaseError(upErr) };
+      if (upErr) return dbFailure(upErr);
     }
 
     const keepIds = new Set(normalized.map((el) => el.id));
@@ -1406,7 +1300,7 @@ export async function replaceElements(
         .delete()
         .eq("board_id", boardId)
         .in("id", staleIds);
-      if (delErr) return { ok: false, error: formatSupabaseError(delErr) };
+      if (delErr) return dbFailure(delErr);
     }
 
     await supabase
@@ -1429,23 +1323,21 @@ export async function deleteElements(
   boardId: string,
   user: User,
   elementIds: string[]
-): Promise<{ ok: boolean; error?: string }> {
-  const access = await getUserBoardAccess(boardId, user);
-  if (!canEditAccess(access)) {
-    return { ok: false, error: "No tienes permisos de edición." };
-  }
+): Promise<{ ok: true } | StoreFailure> {
+  const denied = await checkCanEdit(boardId, user);
+  if (denied) return denied;
   if (elementIds.length === 0) return { ok: true };
   const nowIso = new Date().toISOString();
 
   if (isSupabaseConfigured()) {
     const supabase = await getCloudDbClient();
-    if (!supabase) return { ok: false, error: "Supabase no disponible." };
+    if (!supabase) return SUPABASE_UNAVAILABLE;
     const { error } = await supabase
       .from("board_elements")
       .delete()
       .eq("board_id", boardId)
       .in("id", elementIds);
-    if (error) return { ok: false, error: formatSupabaseError(error) };
+    if (error) return dbFailure(error);
     await supabase
       .from("boards")
       .update({ updated_at: nowIso })
@@ -1464,135 +1356,66 @@ export async function deleteElements(
   });
 }
 
+type AuthorTarget = { userId?: string; email?: string };
+
+async function findElementIdsByAuthor(
+  boardId: string,
+  user: User,
+  target: AuthorTarget
+): Promise<{ ok: true; ids: string[] } | StoreFailure> {
+  if ((await getUserBoardRole(boardId, user)) !== "owner") {
+    return {
+      ok: false,
+      error:
+        "Solo el propietario puede moderar los elementos de un colaborador.",
+      status: 403,
+    };
+  }
+
+  let elements: BoardElement[];
+  if (isSupabaseConfigured()) {
+    const supabase = await getCloudDbClient();
+    if (!supabase) return SUPABASE_UNAVAILABLE;
+    const { data, error } = await supabase
+      .from("board_elements")
+      .select("data")
+      .eq("board_id", boardId);
+    if (error) return dbFailure(error);
+    elements = data.map((row) => row.data as BoardElement);
+  } else {
+    elements = readLocalDb().elements.filter((el) => el.boardId === boardId);
+  }
+  return {
+    ok: true,
+    ids: elements.filter((el) => matchesAuthor(el, target)).map((el) => el.id),
+  };
+}
+
 export async function setElementsVisibilityByAuthor(
   boardId: string,
   user: User,
-  target: { userId?: string; email?: string },
+  target: AuthorTarget,
   visible: boolean
-): Promise<{
-  ok: boolean;
-  patches?: Array<{ elementId: string; patch: Partial<BoardElement> }>;
-  error?: string;
-}> {
-  const role = await getUserBoardRole(boardId, user);
-  if (role !== "owner") {
-    return {
-      ok: false,
-      error: "Solo el propietario puede moderar los elementos de un colaborador.",
-    };
-  }
-
-  const nowMs = Date.now();
-  const nowIso = new Date().toISOString();
-
-  if (isSupabaseConfigured()) {
-    const supabase = await getCloudDbClient();
-    if (!supabase) return { ok: false, error: "Supabase no disponible." };
-
-    const { data: rows } = await supabase
-      .from("board_elements")
-      .select("id, data")
-      .eq("board_id", boardId);
-
-    const matched: BoardElement[] = [];
-    for (const r of rows ?? []) {
-      const el = r.data as BoardElement;
-      if (matchesAuthor(el, target)) {
-        matched.push({ ...el, visible, updatedAt: nowMs });
-      }
-    }
-
-    if (matched.length > 0) {
-      const { error } = await supabase.from("board_elements").upsert(
-        matched.map((el) => ({
-          id: el.id,
-          board_id: boardId,
-          z_index: el.zIndex,
-          visible,
-          data: el,
-          updated_at: nowIso,
-        }))
-      );
-      if (error) return { ok: false, error: formatSupabaseError(error) };
-    }
-
-    return {
-      ok: true,
-      patches: matched.map((el) => ({
-        elementId: el.id,
-        patch: { visible },
-      })),
-    };
-  }
-
-  return mutateLocalDb((db) => {
-    const patches: Array<{ elementId: string; patch: Partial<BoardElement> }> =
-      [];
-    for (let i = 0; i < db.elements.length; i++) {
-      const el = db.elements[i];
-      if (el.boardId === boardId && matchesAuthor(el, target)) {
-        db.elements[i] = { ...el, visible, updatedAt: nowMs };
-        patches.push({ elementId: el.id, patch: { visible } });
-      }
-    }
-    const board = db.boards.find((b) => b.id === boardId);
-    if (board) board.updatedAt = nowIso;
-    return { ok: true, patches };
-  });
+): Promise<{ ok: true; patches: ElementPatchEntry[] } | StoreFailure> {
+  const found = await findElementIdsByAuthor(boardId, user, target);
+  if (!found.ok) return found;
+  const patches = found.ids.map((elementId) => ({
+    elementId,
+    patch: { visible },
+  }));
+  const res = await writePatches(boardId, patches);
+  return res.ok ? { ok: true, patches } : res;
 }
 
 export async function deleteElementsByAuthor(
   boardId: string,
   user: User,
-  target: { userId?: string; email?: string }
-): Promise<{ ok: boolean; deletedIds?: string[]; error?: string }> {
-  const role = await getUserBoardRole(boardId, user);
-  if (role !== "owner") {
-    return {
-      ok: false,
-      error: "Solo el propietario puede eliminar los elementos de un colaborador.",
-    };
-  }
-
-  const nowIso = new Date().toISOString();
-
-  if (isSupabaseConfigured()) {
-    const supabase = await getCloudDbClient();
-    if (!supabase) return { ok: false, error: "Supabase no disponible." };
-
-    const { data: rows } = await supabase
-      .from("board_elements")
-      .select("id, data")
-      .eq("board_id", boardId);
-
-    const deletedIds = (rows ?? [])
-      .filter((r) => matchesAuthor(r.data as BoardElement, target))
-      .map((r) => r.id as string);
-
-    if (deletedIds.length > 0) {
-      const { error } = await supabase
-        .from("board_elements")
-        .delete()
-        .eq("board_id", boardId)
-        .in("id", deletedIds);
-      if (error) return { ok: false, error: formatSupabaseError(error) };
-    }
-
-    return { ok: true, deletedIds };
-  }
-
-  return mutateLocalDb((db) => {
-    const deletedIds = db.elements
-      .filter((e) => e.boardId === boardId && matchesAuthor(e, target))
-      .map((e) => e.id);
-    const delSet = new Set(deletedIds);
-    db.elements = db.elements.filter(
-      (e) => !(e.boardId === boardId && delSet.has(e.id))
-    );
-    const board = db.boards.find((b) => b.id === boardId);
-    if (board) board.updatedAt = nowIso;
-    return { ok: true, deletedIds };
-  });
+  target: AuthorTarget
+): Promise<{ ok: true; deletedIds: string[] } | StoreFailure> {
+  const found = await findElementIdsByAuthor(boardId, user, target);
+  if (!found.ok) return found;
+  const res = await deleteElements(boardId, user, found.ids);
+  return res.ok ? { ok: true, deletedIds: found.ids } : res;
 }
 
 // ============================================================================

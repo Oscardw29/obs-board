@@ -177,6 +177,45 @@ as $$
 $$;
 
 -- ============================================================================
+-- Combinar cambios de elementos sin pisar los de otras personas.
+-- `null` en un campo significa quitarlo. Usa e.data directamente para que Postgres
+-- lo recalcule si otra persona acaba de cambiar la misma fila.
+-- ============================================================================
+
+create or replace function public.merge_element_patch(current_data jsonb, patch jsonb)
+returns jsonb language sql immutable set search_path = public as $$
+  select (current_data || patch) - coalesce(
+    (select array_agg(key) from jsonb_each(patch) where value = 'null'::jsonb), '{}'::text[]);
+$$;
+
+create or replace function public.patch_board_elements(target_board_id text, patches jsonb)
+returns setof jsonb language plpgsql security invoker set search_path = public as $$
+begin
+  return query
+  update public.board_elements e
+  set data = public.merge_element_patch(e.data, i.patch) || jsonb_build_object(
+        'id', e.id, 'boardId', e.board_id,
+        'updatedAt', floor(extract(epoch from clock_timestamp()) * 1000)::bigint),
+      z_index = case when jsonb_typeof(i.patch -> 'zIndex') = 'number'
+                     then (i.patch ->> 'zIndex')::numeric::integer else e.z_index end,
+      visible = case when jsonb_typeof(i.patch -> 'visible') = 'boolean'
+                     then (i.patch ->> 'visible')::boolean else e.visible end,
+      updated_at = now()
+  from (select p ->> 'elementId' as element_id, coalesce(p -> 'patch', '{}'::jsonb) as patch
+        from jsonb_array_elements(patches) p) i
+  where e.board_id = target_board_id and e.id = i.element_id
+  returning e.data;
+
+  update public.boards set updated_at = now() where id = target_board_id;
+end;
+$$;
+
+revoke all on function public.merge_element_patch(jsonb, jsonb) from public, anon;
+revoke all on function public.patch_board_elements(text, jsonb) from public, anon;
+grant execute on function public.merge_element_patch(jsonb, jsonb) to authenticated, service_role;
+grant execute on function public.patch_board_elements(text, jsonb) to authenticated, service_role;
+
+-- ============================================================================
 -- Row Level Security (RLS)
 -- ============================================================================
 

@@ -11,7 +11,11 @@ import {
   upsertElement,
   upsertManyElements,
 } from "@/lib/store";
-import type { BoardElement } from "@/types/board";
+import type {
+  BoardElement,
+  ElementPatch,
+  ElementPatchEntry,
+} from "@/types/board";
 
 type ElementMutationBody =
   | { action: "upsert"; senderId: string; element: BoardElement }
@@ -20,12 +24,12 @@ type ElementMutationBody =
       action: "patch";
       senderId: string;
       elementId: string;
-      patch: Partial<BoardElement>;
+      patch: ElementPatch;
     }
   | {
       action: "batchPatch";
       senderId: string;
-      patches: Array<{ elementId: string; patch: Partial<BoardElement> }>;
+      patches: ElementPatchEntry[];
     }
   | { action: "replace"; senderId: string; elements: BoardElement[] }
   | { action: "delete"; senderId: string; elementIds: string[] }
@@ -72,6 +76,21 @@ export async function POST(
   req: Request,
   ctx: { params: Promise<{ id: string }> }
 ) {
+  try {
+    return await applyMutation(req, ctx);
+  } catch (err) {
+    console.error("[elements] mutation failed:", err);
+    return NextResponse.json(
+      { error: "Error temporal del servidor. Reintentando…" },
+      { status: 500 }
+    );
+  }
+}
+
+async function applyMutation(
+  req: Request,
+  ctx: { params: Promise<{ id: string }> }
+) {
   const user = await getCurrentUser();
   if (!user) {
     return NextResponse.json({ error: "No autenticado" }, { status: 401 });
@@ -89,8 +108,8 @@ export async function POST(
 
   if (body.action === "upsert") {
     const res = await upsertElement(boardId, user, body.element);
-    if (!res.ok || !res.element) {
-      return NextResponse.json({ error: res.error }, { status: 403 });
+    if (!res.ok) {
+      return NextResponse.json({ error: res.error }, { status: res.status });
     }
     realtimeHub.broadcast(
       boardId,
@@ -101,9 +120,12 @@ export async function POST(
   }
 
   if (body.action === "upsertMany") {
+    if (!Array.isArray(body.elements)) {
+      return NextResponse.json({ error: "Elementos inválidos" }, { status: 400 });
+    }
     const res = await upsertManyElements(boardId, user, body.elements);
-    if (!res.ok || !res.elements) {
-      return NextResponse.json({ error: res.error }, { status: 403 });
+    if (!res.ok) {
+      return NextResponse.json({ error: res.error }, { status: res.status });
     }
     realtimeHub.broadcast(
       boardId,
@@ -115,8 +137,8 @@ export async function POST(
 
   if (body.action === "patch") {
     const res = await patchElement(boardId, user, body.elementId, body.patch);
-    if (!res.ok || !res.element) {
-      return NextResponse.json({ error: res.error }, { status: 403 });
+    if (!res.ok) {
+      return NextResponse.json({ error: res.error }, { status: res.status });
     }
     realtimeHub.broadcast(
       boardId,
@@ -132,9 +154,12 @@ export async function POST(
   }
 
   if (body.action === "batchPatch") {
+    if (!Array.isArray(body.patches)) {
+      return NextResponse.json({ error: "Cambios inválidos" }, { status: 400 });
+    }
     const res = await batchPatchElements(boardId, user, body.patches);
     if (!res.ok) {
-      return NextResponse.json({ error: res.error }, { status: 403 });
+      return NextResponse.json({ error: res.error }, { status: res.status });
     }
     realtimeHub.broadcast(
       boardId,
@@ -151,7 +176,7 @@ export async function POST(
   if (body.action === "replace") {
     const res = await replaceElements(boardId, user, body.elements);
     if (!res.ok) {
-      return NextResponse.json({ error: res.error }, { status: 403 });
+      return NextResponse.json({ error: res.error }, { status: res.status });
     }
     realtimeHub.broadcast(
       boardId,
@@ -162,9 +187,12 @@ export async function POST(
   }
 
   if (body.action === "delete") {
+    if (!Array.isArray(body.elementIds)) {
+      return NextResponse.json({ error: "Elementos inválidos" }, { status: 400 });
+    }
     const res = await deleteElements(boardId, user, body.elementIds);
     if (!res.ok) {
-      return NextResponse.json({ error: res.error }, { status: 403 });
+      return NextResponse.json({ error: res.error }, { status: res.status });
     }
     realtimeHub.broadcast(
       boardId,
@@ -189,7 +217,7 @@ export async function POST(
 
     const res = await patchElement(boardId, user, body.elementId, patch);
     if (!res.ok) {
-      return NextResponse.json({ error: res.error }, { status: 403 });
+      return NextResponse.json({ error: res.error }, { status: res.status });
     }
     realtimeHub.broadcast(
       boardId,
@@ -224,7 +252,7 @@ export async function POST(
 
     const res = await patchElement(boardId, user, body.elementId, patch);
     if (!res.ok) {
-      return NextResponse.json({ error: res.error }, { status: 403 });
+      return NextResponse.json({ error: res.error }, { status: res.status });
     }
     realtimeHub.broadcast(
       boardId,
@@ -253,16 +281,16 @@ export async function POST(
       body.visible
     );
     if (!res.ok) {
-      return NextResponse.json({ error: res.error }, { status: 403 });
+      return NextResponse.json({ error: res.error }, { status: res.status });
     }
-    if (res.patches && res.patches.length > 0) {
+    if (res.patches.length > 0) {
       realtimeHub.broadcast(
         boardId,
         { type: "elements:batchPatch", senderId, patches: res.patches },
         senderId
       );
     }
-    return NextResponse.json({ ok: true, patches: res.patches ?? [] });
+    return NextResponse.json({ ok: true, patches: res.patches });
   }
 
   if (body.action === "authorDelete") {
@@ -271,16 +299,16 @@ export async function POST(
       email: body.email,
     });
     if (!res.ok) {
-      return NextResponse.json({ error: res.error }, { status: 403 });
+      return NextResponse.json({ error: res.error }, { status: res.status });
     }
-    if (res.deletedIds && res.deletedIds.length > 0) {
+    if (res.deletedIds.length > 0) {
       realtimeHub.broadcast(
         boardId,
         { type: "element:delete", senderId, elementIds: res.deletedIds },
         senderId
       );
     }
-    return NextResponse.json({ ok: true, deletedIds: res.deletedIds ?? [] });
+    return NextResponse.json({ ok: true, deletedIds: res.deletedIds });
   }
 
   return NextResponse.json({ error: "Acción no soportada" }, { status: 400 });

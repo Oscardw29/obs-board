@@ -243,10 +243,12 @@ export function readLocalDb(): LocalDatabase {
       folders: parsed.folders ?? [],
       media: parsed.media ?? [],
     };
-  } catch {
-    const seed = createSeedDatabase();
-    writeLocalDb(seed);
-    return seed;
+  } catch (cause) {
+    // Never reseed here: that would wipe every local board
+    throw new Error(
+      "No se pudo leer .data/db.json. El archivo no se ha modificado.",
+      { cause }
+    );
   }
 }
 
