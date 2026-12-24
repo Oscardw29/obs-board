@@ -1,6 +1,6 @@
 # Bloque 2: grupos de elementos
 
-Estado: pendiente de aprobación · 2026-12-23
+Estado: aprobado · 2026-12-23
 
 Segundo de cuatro bloques. Hecho: 1) guardado, vistas previas y Google. Siguen: 3) animaciones, 4) escena del login.
 
