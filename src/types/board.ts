@@ -308,6 +308,7 @@ export interface BoardSummary {
   memberCount: number;
   elementCount: number;
   previewElements: BoardElement[];
+  previewError?: boolean;
   createdAt: string;
   updatedAt: string;
 }

@@ -630,8 +630,12 @@ export const BoardEditor: React.FC<BoardEditorProps> = ({
     return () => {
       q.detach();
       syncQueueRef.current = null;
+      // Left with the browser's Back button: update the page behind once saved
+      if (q.hasPendingWork()) {
+        void q.whenIdle(10_000).then(() => router.refresh());
+      }
     };
-  }, [initialBoard.id, resyncBoardSnapshot]);
+  }, [initialBoard.id, resyncBoardSnapshot, router]);
 
   // Closing or reloading the tab with unsaved changes
   useEffect(() => {

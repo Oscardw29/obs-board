@@ -178,6 +178,24 @@ export async function getUserBoardRole(
   return access?.role ?? null;
 }
 
+/** Most elements a dashboard card draws. */
+const PREVIEW_LIMIT = 40;
+
+function backgroundFromRow(row: {
+  background_image_url?: string | null;
+  background_image_fit?: string | null;
+  background_opacity?: number | null;
+  background_show_in_obs?: boolean | null;
+}): BoardBackgroundConfig | undefined {
+  if (!row.background_image_url) return undefined;
+  return {
+    imageUrl: row.background_image_url,
+    fit: row.background_image_fit === "contain" ? "contain" : "cover",
+    opacity: row.background_opacity ?? 1,
+    showInObs: Boolean(row.background_show_in_obs),
+  };
+}
+
 export async function listBoardsForUser(user: User): Promise<BoardSummary[]> {
   if (isSupabaseConfigured()) {
     const supabase = await getCloudDbClient();
@@ -192,10 +210,13 @@ export async function listBoardsForUser(user: User): Promise<BoardSummary[]> {
 
     const sharedBoardIds = (memberships ?? []).map((m) => m.board_id as string);
 
+    const boardColumns =
+      "*, board_members(id, email, role, paused), board_elements(count)";
+
     const { data: ownedBoards, error: ownedErr } = await supabase
       .from("boards")
       .select(
-        "id, title, owner_id, owner_email, owner_name, obs_token, stage_width, stage_height, created_at, updated_at, board_members(id, email, role, paused), board_elements(id, data, z_index, visible)"
+        boardColumns
       )
       .eq("owner_id", user.id)
       .order("updated_at", { ascending: false });
@@ -209,7 +230,7 @@ export async function listBoardsForUser(user: User): Promise<BoardSummary[]> {
       const { data, error: sharedErr } = await supabase
         .from("boards")
         .select(
-          "id, title, owner_id, owner_email, owner_name, obs_token, stage_width, stage_height, created_at, updated_at, board_members(id, email, role, paused), board_elements(id, data, z_index, visible)"
+          boardColumns
         )
         .in("id", sharedBoardIds)
         .neq("owner_id", user.id)
@@ -228,22 +249,25 @@ export async function listBoardsForUser(user: User): Promise<BoardSummary[]> {
       return true;
     });
 
-    return uniqueBoards
-      .map((b) => {
+    const summaries = await Promise.all(
+      uniqueBoards.map(async (b) => {
+        // Same query as the editor, one board at a time, so one failure stays on its card
+        const { data: previewRows, error: previewErr } = await supabase
+          .from("board_elements")
+          .select("data")
+          .eq("board_id", b.id)
+          .eq("visible", true)
+          .order("z_index", { ascending: true })
+          .limit(PREVIEW_LIMIT);
+        if (previewErr) {
+          console.error("[listBoardsForUser] preview error:", b.id, previewErr);
+        }
         const members = (b.board_members ?? []) as Array<{
           id: string;
           email: string;
           role: Exclude<BoardRole, "owner">;
           paused?: boolean;
         }>;
-        const rawEls = (b.board_elements ?? []) as Array<{
-          data: BoardElement;
-          z_index: number;
-          visible: boolean;
-        }>;
-        const elements = rawEls
-          .map((e) => e.data)
-          .sort((a, c) => a.zIndex - c.zIndex);
         const isOwner = b.owner_id === user.id;
         const membership = members.find(
           (m) => m.email.toLowerCase() === emailLower
@@ -261,16 +285,21 @@ export async function listBoardsForUser(user: User): Promise<BoardSummary[]> {
           obsToken: b.obs_token,
           stageWidth: b.stage_width ?? STAGE_WIDTH,
           stageHeight: b.stage_height ?? STAGE_HEIGHT,
+          background: backgroundFromRow(b),
           myRole,
           myPaused: isOwner ? false : Boolean(membership?.paused),
           memberCount: members.length,
-          elementCount: elements.length,
-          previewElements: elements.filter((e) => e.visible).slice(0, 25),
+          elementCount: (b.board_elements?.[0]?.count as number) ?? 0,
+          previewElements: (previewRows ?? []).map(
+            (row) => row.data as BoardElement
+          ),
+          previewError: Boolean(previewErr),
           createdAt: b.created_at,
           updatedAt: b.updated_at,
         };
       })
-      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    );
+    return summaries.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }
 
   const db = readLocalDb();
@@ -307,11 +336,12 @@ export async function listBoardsForUser(user: User): Promise<BoardSummary[]> {
         obsToken: board.obsToken,
         stageWidth: board.stageWidth,
         stageHeight: board.stageHeight,
+        background: board.background,
         myRole,
         myPaused: board.ownerId === user.id ? false : Boolean(membership?.paused),
         memberCount: members.length,
         elementCount: elements.length,
-        previewElements: elements.filter((e) => e.visible).slice(0, 25),
+        previewElements: elements.filter((e) => e.visible).slice(0, PREVIEW_LIMIT),
         createdAt: board.createdAt,
         updatedAt: board.updatedAt,
       };
@@ -464,22 +494,12 @@ export async function getBoardForUser(
       obsToken: b.obs_token,
       stageWidth: b.stage_width ?? STAGE_WIDTH,
       stageHeight: b.stage_height ?? STAGE_HEIGHT,
-      background: b.background_image_url
-        ? {
-            imageUrl: b.background_image_url as string,
-            fit: (b.background_image_fit as "cover" | "contain") || "cover",
-            opacity:
-              typeof b.background_opacity === "number"
-                ? b.background_opacity
-                : 1,
-            showInObs: Boolean(b.background_show_in_obs),
-          }
-        : undefined,
+      background: backgroundFromRow(b),
       myRole: access.role,
       myPaused: access.paused,
       memberCount: members.length,
       elementCount: elements.length,
-      previewElements: elements.filter((e) => e.visible).slice(0, 25),
+      previewElements: elements.filter((e) => e.visible).slice(0, PREVIEW_LIMIT),
       elements,
       members,
       createdAt: b.created_at,
@@ -535,7 +555,7 @@ export async function getBoardForUser(
     myPaused: isOwner ? false : Boolean(member?.paused),
     memberCount: members.length,
     elementCount: elements.length,
-    previewElements: elements.filter((e) => e.visible).slice(0, 25),
+    previewElements: elements.filter((e) => e.visible).slice(0, PREVIEW_LIMIT),
     elements,
     members,
     createdAt: board.createdAt,
@@ -579,17 +599,7 @@ export async function getBoardForObs(
       title: b.title,
       stageWidth: b.stage_width ?? STAGE_WIDTH,
       stageHeight: b.stage_height ?? STAGE_HEIGHT,
-      background: b.background_image_url
-        ? {
-            imageUrl: b.background_image_url as string,
-            fit: (b.background_image_fit as "cover" | "contain") || "cover",
-            opacity:
-              typeof b.background_opacity === "number"
-                ? b.background_opacity
-                : 1,
-            showInObs: Boolean(b.background_show_in_obs),
-          }
-        : undefined,
+      background: backgroundFromRow(b),
       elements: (elRows ?? []).map((r) => r.data as BoardElement),
     };
   }

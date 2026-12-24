@@ -1,7 +1,8 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import {
   Check,
   Copy,
@@ -17,6 +18,7 @@ import {
   Trash2,
   Users,
 } from "lucide-react";
+import { getPreviewState } from "@/lib/board-preview";
 import {
   STAGE_HEIGHT,
   STAGE_WIDTH,
@@ -36,25 +38,57 @@ interface DashboardClientProps {
   initialMediaCount: number;
 }
 
+const PREVIEW_MESSAGES = {
+  empty: "Tablero vacío · 1920×1080",
+  hidden: "Todo está oculto",
+  error: "No se pudo cargar la vista previa",
+};
+
 function BoardThumbnail({ board }: { board: BoardSummary }) {
+  const frameRef = useRef<HTMLDivElement>(null);
+  const [scale, setScale] = useState(0);
+  const state = getPreviewState(board);
+
+  useEffect(() => {
+    const observer = new ResizeObserver(([entry]) =>
+      setScale(entry.contentRect.width / STAGE_WIDTH)
+    );
+    observer.observe(frameRef.current!);
+    return () => observer.disconnect();
+  }, []);
+
   return (
-    <div className="relative w-full aspect-video obs-checkerboard overflow-hidden rounded-t-2xl border-b border-white/[0.07]">
+    <div
+      ref={frameRef}
+      className="relative w-full aspect-video obs-checkerboard overflow-hidden rounded-t-2xl border-b border-white/[0.07]"
+    >
       <div
         className="absolute top-0 left-0 origin-top-left pointer-events-none"
         style={{
           width: STAGE_WIDTH,
           height: STAGE_HEIGHT,
-          transform: "scale(0.18)",
+          transform: `scale(${scale})`,
         }}
       >
+        {board.background?.imageUrl && (
+          <img
+            src={board.background.imageUrl}
+            alt=""
+            className="absolute inset-0 w-full h-full"
+            style={{
+              objectFit: board.background.fit ?? "cover",
+              opacity: board.background.opacity ?? 1,
+            }}
+          />
+        )}
         {board.previewElements.map((el) => (
           <StageElement key={el.id} element={el} mode="thumbnail" />
         ))}
       </div>
-      {board.previewElements.length === 0 && (
+      {state !== "content" && (
         <div className="absolute inset-0 flex flex-col items-center justify-center text-zinc-500/70 gap-1">
           <Layers className="w-6 h-6" />
-          <span className="text-[11px]">Tablero vacío · 1920×1080</span>
+          <span className="text-[11px]">{PREVIEW_MESSAGES[state]}</span>
         </div>
       )}
       <div className="absolute top-2.5 left-2.5 flex items-center gap-1.5">
@@ -86,6 +120,28 @@ export const DashboardClient: React.FC<DashboardClientProps> = ({
 }) => {
   const [boards, setBoards] = useState<BoardSummary[]>(initialBoards);
   const [mediaCount, setMediaCount] = useState(initialMediaCount);
+  const router = useRouter();
+
+  useEffect(() => setBoards(initialBoards), [initialBoards]);
+  useEffect(() => setMediaCount(initialMediaCount), [initialMediaCount]);
+
+  // Going back or returning to this tab can show an old copy of the page
+  useEffect(() => {
+    router.refresh();
+    const onPageShow = (e: PageTransitionEvent) => {
+      if (e.persisted) router.refresh();
+    };
+    const onVisible = () => {
+      if (document.visibilityState === "visible") router.refresh();
+    };
+    window.addEventListener("pageshow", onPageShow);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      window.removeEventListener("pageshow", onPageShow);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [router]);
+
   const [filter, setFilter] = useState<"all" | "mine" | "shared">("all");
   const [search, setSearch] = useState("");
   const [creating, setCreating] = useState(false);
